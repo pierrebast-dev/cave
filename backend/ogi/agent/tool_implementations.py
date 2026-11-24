@@ -8,10 +8,9 @@ from fastapi import HTTPException
 
 from ogi.agent.store import AgentRunStore
 from ogi.agent.tools import ToolContext, ToolDefinition, ToolRegistry, ToolResult
-from ogi.engine.plugin_engine import PluginEngine
 from ogi.engine.transform_engine import TransformEngine
 from ogi.engine.transform_execution_service import TransformExecutionService
-from ogi.models import AuditLogCreate, TransformInfo
+from ogi.models import AuditLogCreate
 from ogi.models.edge import EdgeCreate
 from ogi.models.entity import EntityCreate
 from ogi.models import EntityType
@@ -25,25 +24,6 @@ def _parse_entity_type(value: str | None) -> EntityType | None:
     if not value:
         return None
     return EntityType(value)
-
-
-def _enrich_transform_info_local(transform: TransformInfo, plugin_engine: PluginEngine) -> TransformInfo:
-    plugin_name = plugin_engine.get_plugin_for_transform(transform.name)
-    if plugin_name is None:
-        return transform
-
-    plugin = plugin_engine.get_plugin(plugin_name)
-    if plugin is None:
-        return transform.model_copy(update={"plugin_name": plugin_name})
-
-    return transform.model_copy(
-        update={
-            "plugin_name": plugin_name,
-            "plugin_verification_tier": plugin.verification_tier or "community",
-            "plugin_permissions": plugin.permissions or {},
-            "plugin_source": plugin.source or "local",
-        }
-    )
 
 
 def _ensure_scope(ctx: ToolContext, entity_id: UUID) -> None:
@@ -105,7 +85,6 @@ async def _resolve_entity(ctx: ToolContext, params: dict[str, Any]) -> tuple[UUI
 def build_default_tool_registry(
     *,
     transform_engine: TransformEngine,
-    plugin_engine: PluginEngine,
     transform_execution_service: TransformExecutionService,
 ) -> ToolRegistry:
     registry = ToolRegistry()
@@ -180,10 +159,7 @@ def build_default_tool_registry(
 
     async def list_transforms(params: dict[str, Any], ctx: ToolContext) -> ToolResult:
         _entity_id, entity = await _resolve_entity(ctx, params)
-        transforms = [
-            _enrich_transform_info_local(item, plugin_engine)
-            for item in transform_engine.list_for_entity(entity)
-        ]
+        transforms = transform_engine.list_for_entity(entity)
         return ToolResult(
             data={
                 "transforms": [
@@ -193,8 +169,6 @@ def build_default_tool_registry(
                         "description": item.description,
                         "category": item.category,
                         "api_key_services": item.api_key_services,
-                        "plugin_name": item.plugin_name,
-                        "plugin_verification_tier": item.plugin_verification_tier,
                     }
                     for item in transforms
                 ]

@@ -1,10 +1,10 @@
-from typing import Any, Optional
+from typing import Any
 from datetime import datetime, timezone
 from enum import Enum
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel
-from sqlmodel import Field, SQLModel, Column, JSON, DateTime, String
+from sqlmodel import Field, SQLModel, Column, JSON, DateTime
 
 from .entity import Entity, EntityType
 from .edge import Edge
@@ -39,7 +39,7 @@ class TransformRun(SQLModel, table=True):
     completed_at: datetime | None = Field(default=None, sa_column=Column("completed_at", DateTime(timezone=True), nullable=True))
 
 class TransformJobMessage(BaseModel):
-    """Message published via Redis pub/sub when a transform job changes state."""
+    """Message published on the in-process event bus when a transform job changes state."""
     type: str  # "job_submitted" | "job_started" | "job_completed" | "job_failed" | "job_cancelled"
     job_id: UUID
     project_id: UUID
@@ -60,10 +60,6 @@ class TransformInfo(SQLModel):
     output_types: list[EntityType]
     category: str
     api_key_services: list[str] = Field(default_factory=list)
-    plugin_name: str | None = None
-    plugin_verification_tier: str | None = None
-    plugin_permissions: dict[str, bool] = Field(default_factory=dict)
-    plugin_source: str | None = None
     settings: list[dict[str, object]] = Field(default_factory=list)
 
 
@@ -71,7 +67,7 @@ class TransformDocumentation(SQLModel):
     """Long-form docs for a single transform, served on demand.
 
     Kept out of :class:`TransformInfo` so the per-entity transform list stays
-    small; the README alone can be several KB per plugin.
+    small.
     """
 
     name: str
@@ -86,11 +82,4 @@ class TransformDocumentation(SQLModel):
     category: str = ""
     api_key_services: list[str] = Field(default_factory=list)
     setting_names: list[str] = Field(default_factory=list)
-    source: str = "builtin"  # builtin | plugin
-    plugin_name: str | None = None
-    plugin_version: str = ""
-    plugin_author: str = ""
-    plugin_verification_tier: str | None = None
-    plugin_homepage: str = ""
-    plugin_repository: str = ""
-    readme: str = ""
+    source: str = "builtin"

@@ -45,20 +45,17 @@ COPY entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
 
 # Default runtime directories (populated via volume mount at runtime)
-RUN mkdir -p plugins media
+RUN mkdir -p media data
 
-# Run as an unprivileged user. Chromium's sandbox is disabled under root, and a
-# plugin/dependency RCE here would otherwise have host-root blast radius, so the
-# worker/agent-worker (which run third-party plugin code and headless Chromium)
-# drop to this account too. HOME is set explicitly so uv's boot-time plugin
-# install has a writable cache; /opt/venv and /opt/playwright are chowned so the
-# venv and browser binaries remain usable after the switch.
+# Run as an unprivileged user (Chromium's sandbox is disabled under root).
+# /opt/venv and /opt/playwright are chowned so the venv and browser binaries
+# remain usable after the switch.
 ENV HOME=/home/ogi
 RUN groupadd -r ogi && useradd -r -g ogi -d /home/ogi -m ogi \
     && chown -R ogi:ogi /app /opt/venv /opt/playwright /home/ogi
 
 # NOTE: the container intentionally starts as root so entrypoint.sh can repair
-# ownership of mounted volumes (/app/plugins, /app/media); it then drops to the
+# ownership of mounted volumes (/app/media, /app/data); it then drops to the
 # unprivileged "ogi" user via gosu before running the app.
 EXPOSE 8000
 

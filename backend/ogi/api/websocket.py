@@ -1,8 +1,12 @@
-"""WebSocket endpoint for real-time transform job notifications.
+"""WebSocket endpoint for real-time transform / agent job notifications.
 
-Clients connect per-project and receive ``TransformJobMessage`` events as
-transforms progress through the RQ pipeline.  A background asyncio task
-subscribes to Redis pub/sub and bridges messages to connected WebSockets.
+Clients connect per project to ``/api/v1/ws/transforms/{project_id}`` and
+receive ``TransformJobMessage`` / ``AgentEventMessage`` JSON as jobs progress.
+Each connection subscribes to the in-process :mod:`ogi.events` bus; a small
+forwarding task drains the subscription queue into the socket.
+
+If ``OGI_API_TOKEN`` is set the client must pass it as ``?token=...``
+(browsers cannot set headers on WebSocket handshakes).
 """
 
 from __future__ import annotations
@@ -12,10 +16,10 @@ import json
 import logging
 from uuid import UUID
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
+from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
 
-from ogi.config import settings
-from ogi.models import UserProfile
+from ogi.api.security import token_matches
+from ogi.events import EventBus, event_bus
 
 logger = logging.getLogger("ogi.ws")
 
@@ -25,7 +29,8 @@ router = APIRouter(prefix="/ws", tags=["websocket"])
 class ConnectionManager:
     """Track active WebSocket connections grouped by project."""
 
-    def __init__(self) -> None:
+    def __init__(self, bus: EventBus | None = None) -> None:
+        self._bus = bus or event_bus
         self._connections: dict[UUID, list[WebSocket]] = {}
 
     async def connect(self, project_id: UUID, ws: WebSocket) -> None:
@@ -40,13 +45,27 @@ class ConnectionManager:
             if not conns:
                 del self._connections[project_id]
 
+    async def forward_events(self, project_id: UUID, ws: WebSocket) -> None:
+        """Pump bus messages for ``project_id`` into ``ws`` until cancelled or the socket dies."""
+        queue = self._bus.subscribe(project_id)
+        try:
+            while True:
+                message = await queue.get()
+                await ws.send_text(message)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.debug("WS forwarder for project %s stopped", project_id, exc_info=True)
+        finally:
+            self._bus.unsubscribe(project_id, queue)
+
     async def broadcast_to_project(self, project_id: UUID, message: str) -> None:
         """Send a JSON string to all connections for a project, cleaning up dead ones."""
         conns = self._connections.get(project_id)
         if not conns:
             return
         dead: list[WebSocket] = []
-        for ws in conns:
+        for ws in list(conns):
             try:
                 await ws.send_text(message)
             except Exception:
@@ -58,137 +77,14 @@ class ConnectionManager:
 ws_manager = ConnectionManager()
 
 
-async def _close_pubsub(pubsub: "object", conn: "object") -> None:
-    """Best-effort teardown of a pub/sub connection (never raises)."""
-    try:
-        await pubsub.punsubscribe("ogi:transform_events:*")  # type: ignore[attr-defined]
-    except Exception:
-        pass
-    try:
-        await conn.aclose()  # type: ignore[attr-defined]
-    except Exception:
-        pass
-
-
-async def redis_pubsub_listener() -> None:
-    """Background task: subscribe to Redis pub/sub and broadcast to WebSocket clients.
-
-    Subscribes to ``ogi:transform_events:*`` pattern channels.  Each message is
-    forwarded verbatim to the matching project's WebSocket connections.
-
-    The subscription runs inside a reconnect loop so a dropped connection
-    re-subscribes with backoff instead of killing the bridge for the lifetime
-    of the process — which would otherwise leave every subsequent transform run
-    stuck "pending" in the UI.
-
-    Messages are drained with ``get_message`` rather than ``listen()``: under
-    redis-py 8 the ``listen()`` async iterator raises ``TimeoutError`` on an
-    idle subscription (which previously killed the task), whereas
-    ``get_message`` returns ``None`` when idle. It is non-blocking there, so we
-    pace the idle poll with a short sleep.
-    """
-    import redis.asyncio as aioredis
-
-    backoff = 1.0
-    max_backoff = 30.0
-    idle_poll_seconds = 0.1
-
-    while True:
-        conn = aioredis.from_url(settings.redis_url, decode_responses=True)
-        pubsub = conn.pubsub()
-        try:
-            await pubsub.psubscribe("ogi:transform_events:*")
-            logger.info("Redis pub/sub listener started")
-            while True:
-                raw_message = await pubsub.get_message(
-                    ignore_subscribe_messages=True, timeout=1.0
-                )
-                backoff = 1.0  # a successful read means the connection is healthy
-                if raw_message is None:
-                    await asyncio.sleep(idle_poll_seconds)
-                    continue
-                if raw_message["type"] != "pmessage":
-                    continue
-                channel: str = raw_message["channel"]
-                data: str = raw_message["data"]
-
-                # Channel format: ogi:transform_events:<project_id>
-                parts = channel.split(":")
-                if len(parts) < 3:
-                    continue
-                try:
-                    project_id = UUID(parts[2])
-                except ValueError:
-                    continue
-
-                await ws_manager.broadcast_to_project(project_id, data)
-        except asyncio.CancelledError:
-            logger.info("Redis pub/sub listener cancelled")
-            await _close_pubsub(pubsub, conn)
-            raise
-        except Exception:
-            logger.exception("Redis pub/sub listener error; reconnecting in %.0fs", backoff)
-            await _close_pubsub(pubsub, conn)
-            await asyncio.sleep(backoff)
-            backoff = min(backoff * 2, max_backoff)
-
-
-async def _resolve_ws_user(token: str | None) -> UserProfile | None:
-    """Resolve the websocket caller to a user profile."""
-    # Local mode: behave like HTTP auth dependency and allow anonymous profile.
-    if not settings.supabase_url or not settings.supabase_anon_key:
-        return UserProfile(
-            id=UUID("00000000-0000-0000-0000-000000000000"),
-            email="local@localhost",
-        )
-
-    if not token:
-        return None
-
-    try:
-        from ogi.api.auth import get_supabase_client, _detach_profile
-        from ogi.db.database import get_session
-
-        client = get_supabase_client()
-        if not client:
-            return None
-        resp = client.auth.get_user(token)
-        if resp is None or resp.user is None:
-            return None
-
-        user_id = UUID(str(resp.user.id))
-        email = str(resp.user.email or "")
-
-        async for session in get_session():
-            profile = await session.get(UserProfile, user_id)
-            if not profile:
-                profile = UserProfile(id=user_id, email=email)
-                profile = await session.merge(profile)
-                try:
-                    await session.commit()
-                except Exception:
-                    await session.rollback()
-                    profile = await session.get(UserProfile, user_id)
-                    if not profile:
-                        return None
-            elif profile.email != email:
-                profile.email = email
-                session.add(profile)
-                await session.commit()
-            return _detach_profile(profile)
-    except Exception:
-        return None
-    return None
-
-
-async def _get_project_role(project_id: UUID, user_id: UUID) -> str | None:
-    from ogi.db.database import get_session
+async def _project_exists(project_id: UUID) -> bool:
+    from ogi.db import database as db_module
     from ogi.store.project_store import ProjectStore
 
-    async for session in get_session():
-        store = ProjectStore(session)
-        return await store.get_member_role(project_id, user_id)
-    return None
+    if db_module.async_session_maker is None:
+        return False
+    async with db_module.async_session_maker() as session:
+        return await ProjectStore(session).get(project_id) is not None
 
 
 @router.websocket("/transforms/{project_id}")
@@ -199,17 +95,19 @@ async def ws_transforms(
 ) -> None:
     """WebSocket endpoint for transform job events on a project."""
 
-    user = await _resolve_ws_user(token)
-    if user is None:
+    # Optional OGI_API_TOKEN check (no-op when unset); constant-time compare.
+    if not token_matches(token):
         await ws.close(code=4001, reason="Unauthorized")
         return
 
-    role = await _get_project_role(project_id, user.id)
-    if role not in ("owner", "editor", "viewer"):
-        await ws.close(code=4003, reason="Forbidden")
+    if not await _project_exists(project_id):
+        await ws.close(code=4004, reason="Project not found")
         return
 
     await ws_manager.connect(project_id, ws)
+    forwarder = asyncio.create_task(ws_manager.forward_events(project_id, ws))
+    # Let the forwarder subscribe before we start serving the socket.
+    await asyncio.sleep(0)
 
     try:
         while True:
@@ -227,29 +125,26 @@ async def ws_transforms(
             elif msg_type == "cancel":
                 job_id = msg.get("job_id")
                 if job_id:
-                    await _handle_cancel(project_id, user.id, job_id)
+                    await _handle_cancel(project_id, job_id)
 
     except WebSocketDisconnect:
         pass
     except Exception:
         logger.exception("WebSocket error for project %s", project_id)
     finally:
+        forwarder.cancel()
+        try:
+            await forwarder
+        except (asyncio.CancelledError, Exception):
+            pass
         ws_manager.disconnect(project_id, ws)
 
 
-async def _handle_cancel(project_id: UUID, user_id: UUID, job_id: str) -> None:
-    """Cancel an RQ job and publish cancellation event."""
-    from ogi.api.dependencies import get_redis
-    from ogi.models import TransformStatus, TransformJobMessage
-    from ogi.db.database import get_session
-    from ogi.store.project_store import ProjectStore
+async def _handle_cancel(project_id: UUID, job_id: str) -> None:
+    """Cancel a transform job requested over the socket (idempotent)."""
+    from ogi.api.transforms import cancel_run
+    from ogi.db import database as db_module
     from ogi.store.transform_run_store import TransformRunStore
-    from datetime import datetime, timezone
-    from rq.job import Job
-
-    redis_conn = get_redis()
-    if redis_conn is None:
-        return
 
     try:
         run_id = UUID(job_id)
@@ -257,44 +152,17 @@ async def _handle_cancel(project_id: UUID, user_id: UUID, job_id: str) -> None:
         logger.warning("Received invalid cancel job id: %s", job_id)
         return
 
+    if db_module.async_session_maker is None:
+        return
     try:
-        async for session in get_session():
-            project_store = ProjectStore(session)
+        async with db_module.async_session_maker() as session:
             run_store = TransformRunStore(session)
             run = await run_store.get(run_id)
             if run is None or run.project_id != project_id:
-                break
-
-            role = await project_store.get_member_role(project_id, user_id)
-            if role not in ("owner", "editor"):
-                break
-
-            if run.status not in (TransformStatus.PENDING, TransformStatus.RUNNING):
-                break
-
+                return
             try:
-                rq_job = Job.fetch(job_id, connection=redis_conn)
-                rq_job.cancel()
-            except Exception:
-                logger.warning("Could not cancel RQ job %s", job_id)
-
-            run.status = TransformStatus.CANCELLED
-            run.completed_at = datetime.now(timezone.utc)
-            await run_store.save(run)
-
-            # Publish cancellation event
-            msg = TransformJobMessage(
-                type="job_cancelled",
-                job_id=run_id,
-                project_id=project_id,
-                transform_name=run.transform_name,
-                input_entity_id=run.input_entity_id,
-                timestamp=datetime.now(timezone.utc),
-            )
-            redis_conn.publish(
-                f"ogi:transform_events:{project_id}",
-                msg.model_dump_json(),
-            )
-            break
+                await cancel_run(run_id, run_store)
+            except HTTPException:
+                pass  # already finished / cancelled
     except Exception:
-        logger.exception("Failed to update cancelled run %s", job_id)
+        logger.exception("Failed to cancel run %s", job_id)

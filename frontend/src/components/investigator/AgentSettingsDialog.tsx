@@ -19,7 +19,7 @@ const PROVIDERS = [
     defaultModel: "gpt-4.1-mini",
     createUrl: "https://platform.openai.com/api-keys",
     usageUrl: "https://platform.openai.com/settings/organization/limits",
-    usageLabel: "Billing & Limits",
+    usageLabel: "Usage & Limits",
   },
   {
     id: "gemini",
@@ -210,7 +210,7 @@ export function AgentSettingsDialog({
           </p>
 
           <div className="rounded border border-amber-500/40 bg-amber-500/10 p-3 text-[11px] text-amber-100">
-            Strongly recommended: set provider billing and usage caps before
+            Strongly recommended: set provider spending and usage caps before
             enabling AI-driven investigations. Agent loops, repeated transforms,
             or large graph explorations can consume tokens faster than expected.
           </div>

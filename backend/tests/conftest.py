@@ -1,7 +1,12 @@
 import os
 
-# The app lifespan connects to Redis when it can; no test needs one (CI has none).
-# Since rq 3, `import rq` also succeeds on Windows, so the lifespan reaches its
-# ping there, and Windows takes ~4s to refuse a connection to a closed localhost
-# port. Keep the default URL but fail the connect quickly when nothing listens.
-os.environ.setdefault("OGI_REDIS_URL", "redis://localhost:6379/0?socket_connect_timeout=0.05")
+# In-memory SQLite for every test module (must be set before ogi.config is imported).
+os.environ["OGI_DB_PATH"] = ":memory:"
+os.environ["OGI_USE_SQLITE"] = "true"
+
+# Tests drive the AI investigator orchestrator explicitly; the background poll
+# loop started by the app lifespan would race them for agent steps.
+os.environ.setdefault("OGI_AGENT_WORKER_ENABLED", "false")
+# Fixed test-only Fernet key so no .ogi_secret_key file is written next to the DB.
+os.environ.setdefault("OGI_API_KEY_ENCRYPTION_KEY", "k0f97udxEhQ4duzTQESsQNmjUG74U7SMiFd7LrD0WBE=")
+os.environ.setdefault("OGI_API_TOKEN", "")

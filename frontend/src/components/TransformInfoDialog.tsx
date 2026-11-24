@@ -3,7 +3,6 @@ import { BookOpen, Loader2, X } from "lucide-react";
 import { toast } from "sonner";
 import type { TransformDocumentation, TransformInfo } from "../types/transform";
 import { api } from "../api/client";
-import { isUnverifiedTier } from "../lib/pluginRisk";
 
 interface TransformInfoDialogProps {
   open: boolean;
@@ -152,12 +151,6 @@ export function TransformInfoDialog({ open, transform, onClose }: TransformInfoD
               <p className="text-xs text-warning">
                 Needs an API key for: {(doc?.api_key_services ?? transform.api_key_services).join(", ")}
               </p>
-              {doc?.source === "plugin" && isUnverifiedTier(doc.plugin_verification_tier) && (
-                <p className="text-xs text-amber-300">
-                  This plugin is {doc.plugin_verification_tier ?? "community"}-tier and will have access to
-                  those keys when it runs.
-                </p>
-              )}
             </Section>
           )}
 

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useCallback } from "react";
-import { supabase } from "../lib/supabase";
+import { withApiToken } from "../api/client";
 import type { TransformJobMessage, TransformWsOutgoing } from "../types/transform";
 
 interface UseTransformWebSocketOptions {
@@ -52,19 +52,11 @@ export function useTransformWebSocket({ projectId, onMessage }: UseTransformWebS
     let isMounted = true;
 
     async function connect() {
-      // Get auth token
-      let token = "";
-      if (supabase) {
-        const { data: { session } } = await supabase.auth.getSession();
-        token = session?.access_token ?? "";
-      }
-
       if (!isMounted) return;
 
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
       const host = window.location.host;
-      const tokenParam = token ? `?token=${encodeURIComponent(token)}` : "";
-      const url = `${protocol}//${host}/api/v1/ws/transforms/${projectId}${tokenParam}`;
+      const url = withApiToken(`${protocol}//${host}/api/v1/ws/transforms/${projectId}`);
 
       const ws = new WebSocket(url);
       wsRef.current = ws;

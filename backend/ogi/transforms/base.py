@@ -33,8 +33,6 @@ class BaseTransform(ABC):
     settings: list[TransformSetting] = []
 
     # Optional long-form documentation surfaced in the transform info dialog.
-    # Plugin transforms may declare these in plugin.yaml instead; values set
-    # here take precedence over the manifest.
     long_description: str = ""
     when_to_use: str = ""
     limitations: str = ""

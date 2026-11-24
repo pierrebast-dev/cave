@@ -1,15 +1,14 @@
 import { CheckCircle2, XCircle, AlertCircle } from "lucide-react";
 import type { TransformRun } from "../types/transform";
 import { ENTITY_TYPE_META } from "../types/entity";
-import { themedEntityColor } from "../lib/graphTheme";
-import { useThemeStore } from "../stores/themeStore";
+import { themedEntityColor, APP_THEME } from "../lib/graphTheme";
 
 interface TransformResultsProps {
   run: TransformRun;
 }
 
 export function TransformResults({ run }: TransformResultsProps) {
-  const resolvedTheme = useThemeStore((state) => state.resolvedTheme);
+  const resolvedTheme = APP_THEME;
   const statusIcon = {
     completed: <CheckCircle2 size={14} className="text-success" />,
     failed: <XCircle size={14} className="text-danger" />,

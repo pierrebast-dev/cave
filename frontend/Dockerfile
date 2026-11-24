@@ -11,10 +11,6 @@ RUN pnpm install --frozen-lockfile
 
 COPY . .
 
-# Build args for Supabase config (baked into the static build)
-ARG VITE_SUPABASE_URL=${OGI_SUPABASE_URL:-}
-ARG VITE_SUPABASE_ANON_KEY=${OGI_SUPABASE_ANON_KEY:-}
-
 RUN pnpm build
 
 # --- Production image ---

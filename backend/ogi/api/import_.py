@@ -9,13 +9,13 @@ from defusedxml import ElementTree as ET
 from defusedxml.common import DefusedXmlException
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from ogi.models import Entity, EntityType, EdgeCreate
-from ogi.api.auth import require_project_editor
-from ogi.api.dependencies import get_entity_store, get_edge_store, get_graph_engine
+from ogi.api.dependencies import get_entity_store, get_edge_store, get_graph_engine, require_project
 from ogi.store.entity_store import EntityStore
 from ogi.store.edge_store import EdgeStore
+from ogi.models.project import Project
 
 router = APIRouter(prefix="/projects/{project_id}/import", tags=["import"])
 
@@ -239,7 +239,7 @@ async def _import_entities_and_edges(
 async def import_json(
     project_id: UUID,
     file: UploadFile = File(...),
-    _role: str = Depends(require_project_editor),
+    _project: Project = Depends(require_project),
     es: EntityStore = Depends(get_entity_store),
     edge_s: EdgeStore = Depends(get_edge_store),
 ) -> ImportSummary:
@@ -282,7 +282,7 @@ async def import_json(
 async def import_csv(
     project_id: UUID,
     file: UploadFile = File(...),
-    _role: str = Depends(require_project_editor),
+    _project: Project = Depends(require_project),
     es: EntityStore = Depends(get_entity_store),
 ) -> ImportSummary:
     """Import entities from a CSV file. Expected columns: type, value, properties (JSON), weight, notes, tags, source, origin_source"""
@@ -335,7 +335,7 @@ async def import_csv(
 async def import_graphml(
     project_id: UUID,
     file: UploadFile = File(...),
-    _role: str = Depends(require_project_editor),
+    _project: Project = Depends(require_project),
     es: EntityStore = Depends(get_entity_store),
     edge_s: EdgeStore = Depends(get_edge_store),
 ) -> ImportSummary:
@@ -356,7 +356,7 @@ async def import_graphml(
 async def import_maltego(
     project_id: UUID,
     file: UploadFile = File(...),
-    _role: str = Depends(require_project_editor),
+    _project: Project = Depends(require_project),
     es: EntityStore = Depends(get_entity_store),
     edge_s: EdgeStore = Depends(get_edge_store),
 ) -> ImportSummary:

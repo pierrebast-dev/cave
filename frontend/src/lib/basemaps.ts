@@ -1,6 +1,6 @@
 import type { RasterSourceSpecification } from "maplibre-gl";
 
-import type { ResolvedTheme } from "../stores/themeStore";
+import type { ResolvedTheme } from "./graphTheme";
 
 export type Basemap = "dark" | "darkGray" | "darkMinimal" | "cartoLight" | "light" | "lightDetail" | "sat";
 

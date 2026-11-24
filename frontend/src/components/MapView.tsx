@@ -11,9 +11,8 @@ import { basemapLayerId, defaultBasemap, getBasemapOptions, type Basemap } from 
 import { getEnv } from "../lib/env";
 import { useProjectStore } from "../stores/projectStore";
 import { useGraphStore } from "../stores/graphStore";
-import { useThemeStore } from "../stores/themeStore";
+import { APP_THEME } from "../lib/graphTheme";
 import type { MapCluster, MapPoint, MapRoute } from "../types/map";
-import { useIsViewer } from "../hooks/useIsViewer";
 
 const POINT_SOURCE_ID = "ogi-points";
 const CLUSTER_SOURCE_ID = "ogi-clusters";
@@ -48,14 +47,13 @@ interface CursorCoordinates {
 export function MapView() {
   const { currentProject } = useProjectStore();
   const { selectedNodeId, selectedEdgeId, selectNode, selectEdge, addEntity } = useGraphStore();
-  const isViewer = useIsViewer();
   const [points, setPoints] = useState<MapPoint[]>([]);
   const [clusters, setClusters] = useState<MapCluster[]>([]);
   const [routes, setRoutes] = useState<MapRoute[]>([]);
   const [zoom, setZoom] = useState(2);
   const [cluster, setCluster] = useState(true);
   // The basemap follows the theme until the user picks one.
-  const resolvedTheme = useThemeStore((state) => state.resolvedTheme);
+  const resolvedTheme = APP_THEME;
   const [chosenBasemap, setChosenBasemap] = useState<Basemap | null>(null);
   const basemap = chosenBasemap ?? defaultBasemap(BASEMAP_OPTIONS, resolvedTheme);
   const [showPoints, setShowPoints] = useState(true);
@@ -75,7 +73,6 @@ export function MapView() {
   const basemapRef = useRef(basemap);
   const fitKeyRef = useRef<string>("");
   const addLocationModeRef = useRef(addLocationMode);
-  const isViewerRef = useRef(isViewer);
 
   const projectId = currentProject?.id ?? null;
 
@@ -89,7 +86,7 @@ export function MapView() {
   const syncCursor = () => {
     const map = mapRef.current;
     if (!map) return;
-    map.getCanvas().style.cursor = !isViewerRef.current && addLocationModeRef.current ? ADD_LOCATION_CURSOR : "";
+    map.getCanvas().style.cursor = addLocationModeRef.current ? ADD_LOCATION_CURSOR : "";
   };
 
   const refresh = async () => {
@@ -127,11 +124,6 @@ export function MapView() {
     addLocationModeRef.current = addLocationMode;
     syncCursor();
   }, [addLocationMode]);
-
-  useEffect(() => {
-    isViewerRef.current = isViewer;
-    syncCursor();
-  }, [isViewer]);
 
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
@@ -244,7 +236,7 @@ export function MapView() {
       });
 
       map.on("click", (event) => {
-        if (isViewerRef.current || !addLocationModeRef.current) return;
+        if (!addLocationModeRef.current) return;
         const hitFeatures = map.queryRenderedFeatures(event.point, {
           layers: ["ogi-points-layer", "ogi-routes-layer", "ogi-clusters-layer"],
         });
@@ -507,8 +499,7 @@ export function MapView() {
           </div>
         )}
         <div className="relative h-full w-full">
-          {!isViewer && (
-            <div className="pointer-events-none absolute left-3 top-3 z-10">
+                      <div className="pointer-events-none absolute left-3 top-3 z-10">
               <button
                 onClick={() => {
                   setAddLocationMode((current) => !current);
@@ -524,7 +515,6 @@ export function MapView() {
                 <MapPin size={16} />
               </button>
             </div>
-          )}
 
           {pendingLocation && (
             <div className="absolute bottom-3 left-3 z-10 w-80 rounded-lg border border-border bg-surface p-3 shadow-lg">

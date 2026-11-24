@@ -7,14 +7,10 @@ import { ENTITY_TYPE_META } from "../types/entity";
 import type { PropertyValue } from "../types/entity";
 import type { TransformInfo } from "../types/transform";
 import { api } from "../api/client";
-import { useIsViewer } from "../hooks/useIsViewer";
-import { buildRunRiskWarning, isUnverifiedTier } from "../lib/pluginRisk";
-import { openBillingCooldownDialog } from "../lib/billingCooldownDialog";
-import { themedEntityColor } from "../lib/graphTheme";
-import { useThemeStore } from "../stores/themeStore";
+import { themedEntityColor, APP_THEME } from "../lib/graphTheme";
 
 export function EntityInspector() {
-  const resolvedTheme = useThemeStore((state) => state.resolvedTheme);
+  const resolvedTheme = APP_THEME;
   const {
     selectedNodeId,
     selectedEdgeId,
@@ -45,8 +41,6 @@ export function EntityInspector() {
   const [edgePropVal, setEdgePropVal] = useState("");
   const [edgePropsDraft, setEdgePropsDraft] = useState<Record<string, PropertyValue>>({});
   const [savingEdge, setSavingEdge] = useState(false);
-
-  const isViewer = useIsViewer();
 
   const entity = selectedNodeId ? entities.get(selectedNodeId) : null;
   const edge = selectedEdgeId ? edges.get(selectedEdgeId) : null;
@@ -123,11 +117,6 @@ export function EntityInspector() {
 
   const handleRunTransform = async (transformName: string) => {
     if (!currentProject || !entity) return;
-    const transform = transforms.find((item) => item.name === transformName);
-    const warning = transform ? buildRunRiskWarning(transform) : null;
-    if (warning && !window.confirm(warning)) {
-      return;
-    }
     setRunningTransform(transformName);
     try {
       const run = await api.transforms.run(transformName, entity.id, currentProject.id);
@@ -145,7 +134,6 @@ export function EntityInspector() {
         toast.error(`${transformName}: ${run.error}`);
       }
     } catch (e) {
-      if (openBillingCooldownDialog(e)) return;
       const msg = e instanceof Error ? e.message : String(e);
       toast.error(`Transform failed: ${msg}`);
     } finally {
@@ -207,15 +195,13 @@ export function EntityInspector() {
               <Link2 size={12} className="text-accent" />
               <span className="text-xs text-text-muted">Edge</span>
             </div>
-            {!isViewer && (
-              <button
+                          <button
                 onClick={handleDeleteEdge}
                 className="p-1 rounded hover:bg-surface-hover text-text-muted hover:text-danger"
                 title="Delete edge"
               >
                 <Trash2 size={14} />
               </button>
-            )}
           </div>
           <p className="text-xs text-text-muted">
             <span className="text-text">{source?.value ?? edge.source_id.slice(0, 8)}</span>
@@ -232,7 +218,6 @@ export function EntityInspector() {
           <input
             type="text"
             value={edgeLabel}
-            disabled={isViewer}
             onChange={(e) => setEdgeLabel(e.target.value)}
             className="w-full px-2 py-1 text-xs bg-bg border border-border rounded text-text focus:outline-none focus:border-accent disabled:opacity-70"
           />
@@ -244,7 +229,6 @@ export function EntityInspector() {
             type="number"
             min={1}
             value={edgeWeight}
-            disabled={isViewer}
             onChange={(e) => setEdgeWeight(e.target.value)}
             className="w-full px-2 py-1 text-xs bg-bg border border-border rounded text-text focus:outline-none focus:border-accent disabled:opacity-70"
           />
@@ -259,14 +243,12 @@ export function EntityInspector() {
                   <span className="min-w-0 max-w-full text-text-muted break-words">{key}</span>
                   <div className="ml-auto flex min-w-0 max-w-full items-center gap-1">
                     <span className="min-w-0 text-text text-right break-words">{formatPropertyValue(val)}</span>
-                    {!isViewer && (
-                      <button
+                                          <button
                         onClick={() => removeEdgeProperty(key)}
                         className="opacity-0 group-hover:opacity-100 p-0.5 text-text-muted hover:text-danger"
                       >
                         <X size={10} />
                       </button>
-                    )}
                   </div>
                 </div>
               ))}
@@ -274,8 +256,7 @@ export function EntityInspector() {
           ) : (
             <p className="text-[10px] text-text-muted mb-2">No properties</p>
           )}
-          {!isViewer && (
-            <div className="flex gap-1">
+                      <div className="flex gap-1">
               <input
                 type="text"
                 placeholder="Key"
@@ -298,11 +279,9 @@ export function EntityInspector() {
                 Add
               </button>
             </div>
-          )}
         </div>
 
-        {!isViewer && (
-          <div className="p-3 mt-auto border-t border-border">
+                  <div className="p-3 mt-auto border-t border-border">
             <button
               onClick={handleSaveEdge}
               disabled={savingEdge}
@@ -312,7 +291,6 @@ export function EntityInspector() {
               Save Edge
             </button>
           </div>
-        )}
       </div>
     );
   }
@@ -336,14 +314,12 @@ export function EntityInspector() {
             />
             <span className="text-xs text-text-muted">{entity.type}</span>
           </div>
-          {!isViewer && (
-            <button
+                      <button
               onClick={handleDeleteEntity}
               className="p-1 rounded hover:bg-surface-hover text-text-muted hover:text-danger"
             >
               <Trash2 size={14} />
             </button>
-          )}
         </div>
         <div className="flex items-center gap-1 group">
           <p className="text-sm font-medium text-text break-all flex-1">{entity.value}</p>
@@ -363,14 +339,12 @@ export function EntityInspector() {
       <div className="p-3 border-b border-border">
         <div className="flex items-center justify-between mb-2">
           <h3 className="text-xs font-semibold text-text-muted">Properties</h3>
-          {!isViewer && (
-            <button
+                      <button
               onClick={() => setShowAddProp(!showAddProp)}
               className="p-0.5 rounded hover:bg-surface-hover text-text-muted hover:text-text"
             >
               <Plus size={12} />
             </button>
-          )}
         </div>
         {Object.keys(entity.properties).length > 0 && (
           <div className="space-y-1 mb-2">
@@ -382,8 +356,7 @@ export function EntityInspector() {
                   <span className="min-w-0 text-text whitespace-pre-wrap text-right max-w-[14rem] break-words">
                     {formatPropertyValue(val)}
                   </span>
-                  {!isViewer && (
-                    <button
+                                      <button
                       onClick={() => {
                         const newProps = { ...entity.properties };
                         delete newProps[key];
@@ -393,13 +366,12 @@ export function EntityInspector() {
                     >
                       <X size={10} />
                     </button>
-                  )}
                 </div>
               </div>
             ))}
           </div>
         )}
-        {!isViewer && showAddProp && (
+        {showAddProp && (
           <div className="flex gap-1 mt-1">
             <input
               type="text"
@@ -424,7 +396,7 @@ export function EntityInspector() {
             </button>
           </div>
         )}
-        {!isViewer && Object.keys(entity.properties).length === 0 && !showAddProp && (
+        {Object.keys(entity.properties).length === 0 && !showAddProp && (
           <button
             onClick={() => setShowAddProp(true)}
             className="text-[10px] text-text-muted hover:text-accent cursor-pointer"
@@ -443,19 +415,16 @@ export function EntityInspector() {
               className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] bg-surface-hover rounded text-text-muted group"
             >
               {tag}
-              {!isViewer && (
-                <button
+                              <button
                   onClick={() => updateEntity({ tags: entity.tags.filter((t) => t !== tag) })}
                   className="opacity-0 group-hover:opacity-100 hover:text-danger"
                 >
                   <X size={8} />
                 </button>
-              )}
             </span>
           ))}
         </div>
-        {!isViewer && (
-          <div className="flex gap-1">
+                  <div className="flex gap-1">
             <input
               type="text"
               placeholder="Add tag..."
@@ -474,16 +443,11 @@ export function EntityInspector() {
               className="flex-1 px-1.5 py-1 text-[10px] bg-bg border border-border rounded text-text focus:outline-none focus:border-accent"
             />
           </div>
-        )}
       </div>
 
       <div className="p-3 border-b border-border">
         <h3 className="text-xs font-semibold text-text-muted mb-2">Notes</h3>
-        {isViewer ? (
-          <p className="text-xs text-text-muted min-h-[1.5em] rounded px-1 py-0.5">
-            {entity.notes || "No notes"}
-          </p>
-        ) : editingNotes ? (
+        {editingNotes ? (
           <textarea
             value={notesValue}
             onChange={(e) => setNotesValue(e.target.value)}
@@ -533,7 +497,7 @@ export function EntityInspector() {
         </div>
       )}
 
-      {!isViewer && transforms.length > 0 && (
+      {transforms.length > 0 && (
         <div className="p-3">
           <h3 className="text-xs font-semibold text-text-muted mb-2">Actions</h3>
           <div className="space-y-1">
@@ -555,16 +519,6 @@ export function EntityInspector() {
                   {t.api_key_services.length > 0 && (
                     <p className="text-[10px] text-warning">
                       Requires API key: {t.api_key_services.join(", ")}
-                    </p>
-                  )}
-                  {t.plugin_name && (
-                    <p className="text-[10px] text-text-muted">
-                      Plugin: {t.plugin_name} ({t.plugin_verification_tier ?? "community"})
-                    </p>
-                  )}
-                  {t.plugin_name && isUnverifiedTier(t.plugin_verification_tier) && t.api_key_services.length > 0 && (
-                    <p className="text-[10px] text-amber-300">
-                      Unverified plugin will access your API keys at runtime
                     </p>
                   )}
                 </div>

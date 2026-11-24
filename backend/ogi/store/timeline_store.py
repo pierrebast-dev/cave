@@ -52,7 +52,6 @@ class TimelineStore:
         starts = [event.occurred_at for event in events]
         window_start = since or min(starts)
         window_end = until or max(starts)
-        bucket_start = _floor_dt(window_start, interval)
         bucket_step = _step(interval)
 
         buckets: dict[datetime, TimelineBucket] = {}

@@ -29,11 +29,9 @@ jobs:
         run: uv sync --locked --extra dev
 
       - name: Run backend lint
-        run: uv run --extra dev ruff check ogi/api/router.py ogi/main.py ogi/config.py
+        run: uv run --extra dev ruff check ogi tests
 
       - name: Run backend type checks
-        run: uv run --extra dev mypy --follow-imports=skip ogi/api/router.py
-
       - name: Run backend tests
         run: uv run --extra dev pytest -q
 

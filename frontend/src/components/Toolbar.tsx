@@ -8,7 +8,7 @@ import {
   Focus,
   Undo2,
   Redo2,
-  User,
+  KeyRound,
   Lock,
   Unlock,
   ChevronRight,
@@ -23,17 +23,14 @@ import {
   Play,
   RotateCcw,
 } from "lucide-react";
-import { ProfileDialog } from "./ProfileDialog";
-import { ThemeToggle } from "./ThemeToggle";
 import { ApiKeySettings } from "./ApiKeySettings";
 import { useProjectStore } from "../stores/projectStore";
 import { useGraphStore } from "../stores/graphStore";
 import { useUndoStore } from "../stores/undoStore";
-import { useAuthStore } from "../stores/authStore";
 import { getSigmaRef } from "../stores/sigmaRef";
-import { useIsViewer } from "../hooks/useIsViewer";
 import {
   applyGraphLayout,
+  DEFAULT_GRAPH_LAYOUT,
   GRAPH_LAYOUT_OPTIONS,
   type GraphLayoutPreset,
 } from "../lib/graphLayouts";
@@ -41,10 +38,6 @@ import { api } from "../api/client";
 import type { TransformInfo } from "../types/transform";
 import { toast } from "sonner";
 import { useTransformJobStore } from "../stores/transformJobStore";
-import {
-  OPEN_PROFILE_EVENT,
-  openBillingCooldownDialog,
-} from "../lib/billingCooldownDialog";
 
 export function Toolbar() {
   const { currentProject } = useProjectStore();
@@ -83,7 +76,6 @@ export function Toolbar() {
   const submitJob = useTransformJobStore((s) => s.submitJob);
   const canUndo = useUndoStore((s) => s.undoStack.length > 0);
   const canRedo = useUndoStore((s) => s.redoStack.length > 0);
-  const [showProfile, setShowProfile] = useState(false);
   const [showApiKeys, setShowApiKeys] = useState(false);
   const [showHiddenItems, setShowHiddenItems] = useState(false);
   const [showDeclutter, setShowDeclutter] = useState(false);
@@ -92,9 +84,7 @@ export function Toolbar() {
   const [allTransforms, setAllTransforms] = useState<TransformInfo[]>([]);
   const [bulkRunning, setBulkRunning] = useState<string | null>(null);
   const [selectedLayout, setSelectedLayout] =
-    useState<GraphLayoutPreset>("force");
-  const { user, authEnabled } = useAuthStore();
-  const isViewer = useIsViewer();
+    useState<GraphLayoutPreset>(DEFAULT_GRAPH_LAYOUT);
 
   const applySelectedLayout = () => {
     if (graph.order < 2) return;
@@ -157,12 +147,6 @@ export function Toolbar() {
       .then(setAllTransforms)
       .catch(() => setAllTransforms([]));
   }, [showBulkTransforms, allTransforms.length]);
-
-  useEffect(() => {
-    const handler = () => setShowProfile(true);
-    window.addEventListener(OPEN_PROFILE_EVENT, handler);
-    return () => window.removeEventListener(OPEN_PROFILE_EVENT, handler);
-  }, []);
 
   const handleBulkDelete = async () => {
     if (!currentProject || selectedEntities.length === 0) return;
@@ -232,7 +216,6 @@ export function Toolbar() {
       setShowBulkTransforms(false);
       setShowBulkActions(false);
     } catch (err) {
-      if (openBillingCooldownDialog(err)) return;
       const msg = err instanceof Error ? err.message : String(err);
       toast.error(`Bulk transform failed: ${msg}`);
     } finally {
@@ -245,7 +228,7 @@ export function Toolbar() {
       {currentProject && (
         <>
           <Link
-            to="/projects"
+            to="/"
             className="flex items-center justify-center rounded p-1 text-text-muted transition-colors hover:bg-surface-hover hover:text-text"
             title="Projects home"
             aria-label="Projects home"
@@ -264,7 +247,7 @@ export function Toolbar() {
       {/* Undo / Redo */}
       <button
         onClick={() => currentProject && performUndo(currentProject.id)}
-        disabled={!canUndo || isViewer}
+        disabled={!canUndo}
         className="p-1.5 text-text-muted hover:text-text hover:bg-surface-hover rounded disabled:opacity-30 disabled:cursor-default"
         title="Undo (Ctrl+Z)"
       >
@@ -272,7 +255,7 @@ export function Toolbar() {
       </button>
       <button
         onClick={() => currentProject && performRedo(currentProject.id)}
-        disabled={!canRedo || isViewer}
+        disabled={!canRedo}
         className="p-1.5 text-text-muted hover:text-text hover:bg-surface-hover rounded disabled:opacity-30 disabled:cursor-default"
         title="Redo (Ctrl+Y)"
       >
@@ -340,21 +323,18 @@ export function Toolbar() {
             >
               <Wand2 size={12} />
             </button>
-            {!isViewer && (
-              <button
+                          <button
                 onClick={handleResetLayout}
                 className="p-1 text-text-muted hover:text-text hover:bg-surface-hover rounded"
                 title="Reset layout and clear pins"
               >
                 <RotateCcw size={12} />
               </button>
-            )}
           </div>
 
           <div className="w-px h-4 bg-border" />
 
-          {!isViewer && (
-            <>
+                      <>
               {selectedNodeIds.size > 0 && (
                 <div className="relative">
                   <button
@@ -724,7 +704,6 @@ export function Toolbar() {
 
               <div className="w-px h-4 bg-border" />
             </>
-          )}
         </>
       )}
 
@@ -751,27 +730,14 @@ export function Toolbar() {
       </button>
 
       <div className="w-px h-4 bg-border" />
-      <ThemeToggle />
-      {/* User profile */}
       <button
-        onClick={() => setShowProfile(true)}
-        className="flex items-center justify-center w-6 h-6 rounded-full bg-accent text-white text-[10px] font-semibold hover:opacity-80"
-        title={authEnabled && user?.email ? user.email : "Profile & Settings"}
+        onClick={() => setShowApiKeys(true)}
+        className="p-1.5 rounded text-text-muted hover:text-text hover:bg-surface-hover"
+        title="API keys"
       >
-        {authEnabled && user ? (
-          ((user.user_metadata?.display_name as string) ?? user.email ?? "")
-            .slice(0, 2)
-            .toUpperCase() || <User size={12} />
-        ) : (
-          <User size={12} />
-        )}
+        <KeyRound size={14} />
       </button>
 
-      <ProfileDialog
-        open={showProfile}
-        onClose={() => setShowProfile(false)}
-        onOpenApiKeys={() => setShowApiKeys(true)}
-      />
       <ApiKeySettings
         open={showApiKeys}
         onClose={() => setShowApiKeys(false)}

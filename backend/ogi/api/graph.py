@@ -5,11 +5,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from ogi.models import Entity, Edge
-from ogi.api.dependencies import get_graph_engine, get_entity_store, get_edge_store
-from ogi.api.auth import require_project_viewer
+from ogi.api.dependencies import get_graph_engine, get_entity_store, get_edge_store, require_project
 from ogi.store.entity_store import EntityStore
 from ogi.store.edge_store import EdgeStore
 from ogi.engine import analysis
+from ogi.models.project import Project
 
 router = APIRouter(prefix="/projects/{project_id}/graph", tags=["graph"])
 
@@ -30,7 +30,7 @@ def _normalize_dt(value: datetime | None) -> datetime | None:
 async def get_graph(
     project_id: UUID,
     refresh: bool = False,
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
     entity_store: EntityStore = Depends(get_entity_store),
     edge_store: EdgeStore = Depends(get_edge_store),
 ) -> dict[str, list[Entity] | list[Edge]]:
@@ -70,7 +70,7 @@ async def get_graph_window(
     project_id: UUID,
     from_ts: datetime | None = Query(None, alias="from"),
     to_ts: datetime | None = Query(None, alias="to"),
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
     entity_store: EntityStore = Depends(get_entity_store),
     edge_store: EdgeStore = Depends(get_edge_store),
 ) -> dict[str, list[Entity] | list[Edge]]:
@@ -110,7 +110,7 @@ async def get_graph_window(
 async def get_neighbors(
     project_id: UUID,
     entity_id: UUID,
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
 ) -> dict[str, list[Entity] | list[Edge]]:
     engine = get_graph_engine(project_id)
     neighbors = engine.get_neighbors(entity_id)
@@ -121,7 +121,7 @@ async def get_neighbors(
 @router.get("/stats")
 async def get_stats(
     project_id: UUID,
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
 ) -> dict[str, int | float]:
     engine = get_graph_engine(project_id)
     return analysis.graph_stats(engine)
@@ -135,7 +135,7 @@ class AnalyzeRequest(BaseModel):
 async def analyze_graph(
     project_id: UUID,
     request: AnalyzeRequest,
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
 ) -> dict[str, object]:
     engine = get_graph_engine(project_id)
 

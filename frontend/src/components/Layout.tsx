@@ -16,9 +16,7 @@ import { EventingPanel } from "./EventingPanel";
 import { TimelinePanel } from "./TimelinePanel";
 import { MapView } from "./MapView";
 import { InvestigatorPanel } from "./investigator/InvestigatorPanel";
-import { ProjectRealtimeBridge } from "./ProjectRealtimeBridge";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
-import { useIsViewer } from "../hooks/useIsViewer";
 import { useGraphStore } from "../stores/graphStore";
 
 type BottomTab =
@@ -30,7 +28,6 @@ type BottomTab =
 
 export function Layout() {
   useKeyboardShortcuts();
-  const isViewer = useIsViewer();
   const {
     centerView,
     entities,
@@ -40,20 +37,16 @@ export function Layout() {
     setNodeOverlay,
     setAnalysisResults,
   } = useGraphStore();
-  const [bottomTab, setBottomTab] = useState<BottomTab>(
-    isViewer ? "events" : "transforms",
-  );
+  const [bottomTab, setBottomTab] = useState<BottomTab>("transforms");
 
   const hasAnalysisOverlay = nodeOverlay?.type.startsWith("analysis");
 
   return (
     <div className="flex flex-col h-screen w-screen bg-bg">
       <Toolbar />
-      <ProjectRealtimeBridge />
       <Group orientation="horizontal" className="flex-1">
         {/* Left sidebar: Entity Palette */}
-        {!isViewer && (
-          <>
+                  <>
             <Panel defaultSize={14} minSize={2}>
               <div className="h-full bg-surface border-r border-border overflow-hidden">
                 <EntityPalette />
@@ -62,7 +55,6 @@ export function Layout() {
 
             <Separator className="w-1 bg-border hover:bg-accent transition-colors cursor-col-resize" />
           </>
-        )}
 
         {/* Center: Graph + Bottom panel */}
         <Panel defaultSize={76} minSize={30}>
@@ -85,8 +77,7 @@ export function Layout() {
                   {/* Bottom panel tabs */}
                   <div className="flex items-center justify-between border-b border-border pr-2">
                     <div className="flex">
-                      {!isViewer && (
-                        <>
+                                              <>
                           <button
                             onClick={() => setBottomTab("transforms")}
                             className={`px-3 py-1.5 text-xs font-medium transition-colors ${
@@ -118,7 +109,6 @@ export function Layout() {
                             AI Investigator
                           </button>
                         </>
-                      )}
                       <button
                         onClick={() => setBottomTab("events")}
                         className={`px-3 py-1.5 text-xs font-medium transition-colors ${
@@ -149,7 +139,7 @@ export function Layout() {
                           {selectedNodeIds.size} selected
                         </span>
                       )}
-                      {hasAnalysisOverlay && !isViewer && (
+                      {hasAnalysisOverlay && (
                         <button
                           onClick={() => {
                             setNodeOverlay(null);
@@ -163,11 +153,11 @@ export function Layout() {
                     </div>
                   </div>
                   <div className="flex-1 overflow-hidden">
-                    {bottomTab === "transforms" && !isViewer && (
+                    {bottomTab === "transforms" && (
                       <TransformPanel />
                     )}
-                    {bottomTab === "analysis" && !isViewer && <AnalysisPanel />}
-                    {bottomTab === "investigator" && !isViewer && (
+                    {bottomTab === "analysis" && <AnalysisPanel />}
+                    {bottomTab === "investigator" && (
                       <InvestigatorPanel />
                     )}
                     {bottomTab === "events" && <EventingPanel />}

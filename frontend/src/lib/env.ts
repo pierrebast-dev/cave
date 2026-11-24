@@ -1,9 +1,4 @@
 type RuntimeEnv = {
-  VITE_SUPABASE_URL?: string;
-  VITE_SUPABASE_ANON_KEY?: string;
-  VITE_SUPABASE_REDIRECT_URL?: string;
-  VITE_GA_MEASUREMENT_ID?: string;
-  VITE_TURNSTILE_SITE_KEY?: string;
   VITE_CARTO_API_KEY?: string;
 };
 

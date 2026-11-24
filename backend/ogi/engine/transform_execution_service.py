@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import logging
 import re
 from dataclasses import dataclass
@@ -10,24 +11,17 @@ from uuid import UUID
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ogi.api.dependencies import (
-    get_plugin_engine,
-    get_redis,
-    get_rq_queue,
-    get_transform_engine,
-)
-from ogi.billing import enforce_transform_run_policy
+from ogi.api.dependencies import get_transform_engine
 from ogi.config import settings
+from ogi.events import publish as publish_event
 from ogi.models import AuditLogCreate, Entity, TransformJobMessage, TransformRun, TransformStatus
 from ogi.models.edge import EdgeCreate
 from ogi.store.api_key_store import ApiKeyStore
 from ogi.store.audit_log_store import AuditLogStore
 from ogi.store.edge_store import EdgeStore
 from ogi.store.entity_store import EntityStore
-from ogi.store.project_store import ProjectStore
 from ogi.store.transform_run_store import TransformRunStore
 from ogi.store.transform_settings_store import TransformSettingsStore
-from ogi.store.user_plugin_preference_store import UserPluginPreferenceStore
 from ogi.transforms.base import TransformConfig, TransformSetting
 
 logger = logging.getLogger(__name__)
@@ -40,8 +34,6 @@ class PreparedTransform:
     user_id: UUID
     entity: Entity
     transform: object
-    plugin_name: str | None
-    plugin_tier: str | None
     config_payload: TransformConfig
     injected_services: list[str]
 
@@ -169,56 +161,64 @@ async def resolve_transform_settings(
     return defaults, global_settings, user_settings, sanitize_transform_settings(transform, resolved)
 
 
-def _service_allowed_for_api_key_injection(service_name: str) -> tuple[bool, str | None]:
-    allowlist = {item.strip().lower() for item in settings.api_key_service_allowlist if item.strip()}
-    blocklist = {item.strip().lower() for item in settings.api_key_service_blocklist if item.strip()}
-    normalized = service_name.strip().lower()
-
-    if normalized in blocklist:
-        return False, f"Stored API key injection is blocked for service '{service_name}'"
-    if allowlist and normalized not in allowlist:
-        return False, f"Stored API key injection is not allowed for service '{service_name}'"
-    return True, None
-
-
-def _plugin_allowed_for_api_key_injection(
-    plugin_name: str | None,
-    plugin_tier: str | None,
-) -> tuple[bool, str | None]:
-    if not plugin_name:
-        return True, None
-
-    tier = (plugin_tier or "community").strip().lower()
-    if not settings.api_key_injection_allow_community_plugins and tier == "community":
-        return False, f"Stored API key injection is disabled for community plugins ('{plugin_name}')"
-
-    if settings.api_key_injection_trusted_tiers_only:
-        allowed_tiers = {
-            item.strip().lower()
-            for item in settings.api_key_injection_allowed_tiers
-            if item.strip()
-        }
-        if tier not in allowed_tiers:
-            return False, (
-                f"Stored API key injection is restricted to trusted plugin tiers "
-                f"({sorted(allowed_tiers)}); '{plugin_name}' is '{tier}'"
-            )
-    return True, None
+EventPublisher = Callable[[UUID, str], None]
 
 
 class TransformExecutionService:
+    """Validate, persist and execute transform runs.
+
+    Two entry points share the same execution core (:meth:`run_prepared`):
+
+    * :meth:`execute_enqueued` (HTTP API) stores a PENDING run and hands it to
+      the in-process :mod:`ogi.engine.job_runner`, which executes it in the
+      background with its own DB session.
+    * :meth:`execute_direct` (AI investigator tools) runs inline and returns
+      the result.
+
+    State changes are published as ``TransformJobMessage`` JSON on the
+    in-process event bus (consumed by the WebSocket endpoint).
+    """
+
     def __init__(
         self,
         *,
-        queue_getter=None,
-        redis_getter=None,
         transform_engine_getter=None,
-        plugin_engine_getter=None,
+        publisher: EventPublisher | None = None,
+        job_runner=None,
     ) -> None:
-        self._queue_getter = queue_getter or get_rq_queue
-        self._redis_getter = redis_getter or get_redis
         self._transform_engine_getter = transform_engine_getter or get_transform_engine
-        self._plugin_engine_getter = plugin_engine_getter or get_plugin_engine
+        self._publish = publisher or publish_event
+        self._job_runner = job_runner
+
+    # ------------------------------------------------------------------
+    # Events
+    # ------------------------------------------------------------------
+
+    def publish_job_event(
+        self,
+        event_type: str,
+        *,
+        run: TransformRun,
+        result: dict | None = None,
+        error: str | None = None,
+    ) -> None:
+        self._publish(
+            run.project_id,
+            TransformJobMessage(
+                type=event_type,
+                job_id=run.id,
+                project_id=run.project_id,
+                transform_name=run.transform_name,
+                input_entity_id=run.input_entity_id,
+                result=result,
+                error=error,
+                timestamp=datetime.now(timezone.utc),
+            ).model_dump_json(),
+        )
+
+    # ------------------------------------------------------------------
+    # Validation
+    # ------------------------------------------------------------------
 
     async def validate_and_prepare(
         self,
@@ -230,15 +230,9 @@ class TransformExecutionService:
         config_overrides: dict[str, str],
         session: AsyncSession,
     ) -> PreparedTransform:
-        project_store = ProjectStore(session)
         entity_store = EntityStore(session)
-        preferences = UserPluginPreferenceStore(session)
         api_key_store = ApiKeyStore(session)
         settings_store = TransformSettingsStore(session)
-
-        role = await project_store.get_member_role(project_id, user_id)
-        if role not in ("owner", "editor"):
-            raise HTTPException(status_code=403, detail="Project editor access required")
 
         entity = await entity_store.get(entity_id)
         if entity is None:
@@ -250,11 +244,6 @@ class TransformExecutionService:
         transform = transform_engine.get_transform(transform_name)
         if transform is None:
             raise HTTPException(status_code=400, detail=f"Transform '{transform_name}' not found")
-
-        plugin_engine = self._plugin_engine_getter()
-        plugin_name = plugin_engine.get_plugin_for_transform(transform_name)
-        if plugin_name and not await preferences.is_enabled(user_id, plugin_name, default=True):
-            raise HTTPException(status_code=403, detail=f"Plugin '{plugin_name}' is disabled for this user")
 
         if not transform.can_run_on(entity):
             raise HTTPException(
@@ -273,10 +262,7 @@ class TransformExecutionService:
             **sanitize_transform_settings(transform, config_overrides),
         }
 
-        plugin = plugin_engine.get_plugin(plugin_name) if plugin_name else None
-        plugin_tier = plugin.verification_tier if plugin is not None else None
         injected_services: list[str] = []
-
         for setting in getattr(transform, "settings", []):
             if not getattr(setting, "required", False):
                 continue
@@ -286,26 +272,12 @@ class TransformExecutionService:
             if setting_name.endswith("_api_key"):
                 service_name = setting_name.removesuffix("_api_key")
                 if service_name:
-                    service_allowed, service_error = _service_allowed_for_api_key_injection(service_name)
-                    if not service_allowed:
-                        raise HTTPException(status_code=403, detail=service_error)
-                    plugin_allowed, plugin_error = _plugin_allowed_for_api_key_injection(
-                        plugin_name,
-                        plugin_tier,
-                    )
-                    if not plugin_allowed:
-                        raise HTTPException(status_code=403, detail=plugin_error)
                     stored = await api_key_store.get_key(user_id, service_name)
                     if stored:
                         merged_settings[setting_name] = stored
                         injected_services.append(service_name)
-            if getattr(setting, "required", False) and not merged_settings.get(setting_name):
+            if not merged_settings.get(setting_name):
                 raise HTTPException(status_code=400, detail=f"Missing required setting '{setting_name}'")
-
-        await enforce_transform_run_policy(
-            session=session,
-            user_id=user_id,
-        )
 
         return PreparedTransform(
             transform_name=transform_name,
@@ -313,18 +285,21 @@ class TransformExecutionService:
             user_id=user_id,
             entity=entity,
             transform=transform,
-            plugin_name=plugin_name,
-            plugin_tier=plugin_tier,
             config_payload=TransformConfig(settings=merged_settings),
             injected_services=injected_services,
         )
 
-    async def execute_enqueued(
+    # ------------------------------------------------------------------
+    # Execution
+    # ------------------------------------------------------------------
+
+    async def create_pending_run(
         self,
         *,
         prepared: PreparedTransform,
         session: AsyncSession,
     ) -> TransformRun:
+        """Persist a PENDING run, audit injected API keys and publish ``job_submitted``."""
         run_store = TransformRunStore(session)
         audit_store = AuditLogStore(session)
         run = TransformRun(
@@ -347,117 +322,36 @@ class TransformExecutionService:
                         "transform_name": prepared.transform_name,
                         "run_id": str(run.id),
                         "input_entity_id": str(prepared.entity.id),
-                        "plugin_name": prepared.plugin_name,
-                        "plugin_verification_tier": prepared.plugin_tier,
                         "service_name": service_name,
                         "injection_source": "stored_api_key",
                     },
                 ),
             )
 
-        queue = self._queue_getter()
-        if queue is None:
-            raise HTTPException(status_code=503, detail="Job queue not available — Redis may be down")
-
-        try:
-            from ogi.worker.transform_job import execute_transform
-
-            queue.enqueue(
-                execute_transform,
-                str(run.id),
-                prepared.transform_name,
-                prepared.entity.model_dump(mode="json"),
-                str(prepared.project_id),
-                prepared.config_payload.model_dump(mode="json"),
-                job_id=str(run.id),
-                job_timeout=settings.transform_timeout,
-            )
-        except Exception:
-            logger.exception("Failed to enqueue transform job %s", run.id)
-            raise HTTPException(status_code=503, detail="Failed to enqueue transform job — Redis may be unavailable")
-
-        redis_conn = self._redis_getter()
-        if redis_conn is not None:
-            redis_conn.publish(
-                f"ogi:transform_events:{prepared.project_id}",
-                TransformJobMessage(
-                    type="job_submitted",
-                    job_id=run.id,
-                    project_id=prepared.project_id,
-                    transform_name=prepared.transform_name,
-                    input_entity_id=prepared.entity.id,
-                    timestamp=datetime.now(timezone.utc),
-                ).model_dump_json(),
-            )
+        self.publish_job_event("job_submitted", run=run)
         return run
 
-    async def execute_direct(
+    async def run_prepared(
         self,
         *,
         prepared: PreparedTransform,
+        run: TransformRun,
         session: AsyncSession,
-    ) -> tuple[TransformRun, dict]:
+    ) -> dict:
+        """Execute a PENDING run to completion (RUNNING -> COMPLETED/FAILED).
+
+        Re-raises the transform's exception after marking the run FAILED.
+        ``asyncio.CancelledError`` is a BaseException and deliberately not
+        handled here; the job runner persists the CANCELLED state itself.
+        """
         run_store = TransformRunStore(session)
         entity_store = EntityStore(session)
         edge_store = EdgeStore(session)
-        audit_store = AuditLogStore(session)
 
-        run = TransformRun(
-            project_id=prepared.project_id,
-            transform_name=prepared.transform_name,
-            input_entity_id=prepared.entity.id,
-            status=TransformStatus.PENDING,
-        )
-        await run_store.save(run)
-
-        for service_name in prepared.injected_services:
-            await audit_store.create(
-                prepared.project_id,
-                prepared.user_id,
-                AuditLogCreate(
-                    action="transform.api_key_injected",
-                    resource_type="transform",
-                    resource_id=prepared.transform_name,
-                    details={
-                        "transform_name": prepared.transform_name,
-                        "run_id": str(run.id),
-                        "input_entity_id": str(prepared.entity.id),
-                        "plugin_name": prepared.plugin_name,
-                        "plugin_verification_tier": prepared.plugin_tier,
-                        "service_name": service_name,
-                        "injection_source": "stored_api_key",
-                    },
-                ),
-            )
-
-        redis_conn = self._redis_getter()
-        if redis_conn is not None:
-            redis_conn.publish(
-                f"ogi:transform_events:{prepared.project_id}",
-                TransformJobMessage(
-                    type="job_submitted",
-                    job_id=run.id,
-                    project_id=prepared.project_id,
-                    transform_name=prepared.transform_name,
-                    input_entity_id=prepared.entity.id,
-                    timestamp=datetime.now(timezone.utc),
-                ).model_dump_json(),
-            )
-
+        run_id = run.id
         run.status = TransformStatus.RUNNING
-        await run_store.save(run)
-        if redis_conn is not None:
-            redis_conn.publish(
-                f"ogi:transform_events:{prepared.project_id}",
-                TransformJobMessage(
-                    type="job_started",
-                    job_id=run.id,
-                    project_id=prepared.project_id,
-                    transform_name=prepared.transform_name,
-                    input_entity_id=prepared.entity.id,
-                    timestamp=datetime.now(timezone.utc),
-                ).model_dump_json(),
-            )
+        run = await run_store.save(run)
+        self.publish_job_event("job_started", run=run)
 
         try:
             result = await asyncio.wait_for(
@@ -485,8 +379,9 @@ class TransformExecutionService:
                 try:
                     await edge_store.create(prepared.project_id, edge_data)
                 except Exception:
-                    pass
+                    pass  # duplicate / invalid edge: skip
 
+            # Remap ids in the returned payload so the frontend sees stored ids.
             for entity_out in result.entities:
                 entity_out.id = id_map.get(entity_out.id, entity_out.id)
                 entity_out.project_id = prepared.project_id
@@ -498,38 +393,58 @@ class TransformExecutionService:
             run.status = TransformStatus.COMPLETED
             run.result = result_dict
             run.completed_at = datetime.now(timezone.utc)
-            await run_store.save(run)
-            if redis_conn is not None:
-                redis_conn.publish(
-                    f"ogi:transform_events:{prepared.project_id}",
-                    TransformJobMessage(
-                        type="job_completed",
-                        job_id=run.id,
-                        project_id=prepared.project_id,
-                        transform_name=prepared.transform_name,
-                        input_entity_id=prepared.entity.id,
-                        result=result_dict,
-                        timestamp=datetime.now(timezone.utc),
-                    ).model_dump_json(),
-                )
-            return run, result_dict
+            run = await run_store.save(run)
+            self.publish_job_event("job_completed", run=run, result=result_dict)
+            return result_dict
         except Exception as exc:
-            logger.exception("Direct transform execution failed for %s", run.id)
-            run.status = TransformStatus.FAILED
-            run.error = str(exc)
-            run.completed_at = datetime.now(timezone.utc)
-            await run_store.save(run)
-            if redis_conn is not None:
-                redis_conn.publish(
-                    f"ogi:transform_events:{prepared.project_id}",
-                    TransformJobMessage(
-                        type="job_failed",
-                        job_id=run.id,
-                        project_id=prepared.project_id,
-                        transform_name=prepared.transform_name,
-                        input_entity_id=prepared.entity.id,
-                        error=str(exc),
-                        timestamp=datetime.now(timezone.utc),
-                    ).model_dump_json(),
-                )
+            logger.exception("Transform execution failed for %s", run.id)
+            if isinstance(exc, TimeoutError):
+                error = f"Transform timed out after {settings.transform_timeout}s"
+            else:
+                error = str(exc) or exc.__class__.__name__
+            run = await self._mark_failed(session, run_id, error) or run
+            self.publish_job_event("job_failed", run=run, error=error)
             raise
+
+    @staticmethod
+    async def _mark_failed(session: AsyncSession, run_id: UUID, error: str) -> TransformRun | None:
+        """Persist FAILED after rolling back whatever the transform left half-done."""
+        try:
+            await session.rollback()
+        except Exception:
+            pass
+        stored = await session.get(TransformRun, run_id)
+        if stored is None:
+            return None
+        stored.status = TransformStatus.FAILED
+        stored.error = error
+        stored.completed_at = datetime.now(timezone.utc)
+        session.add(stored)
+        await session.commit()
+        await session.refresh(stored)
+        return stored
+
+    async def execute_enqueued(
+        self,
+        *,
+        prepared: PreparedTransform,
+        session: AsyncSession,
+    ) -> TransformRun:
+        """Store a PENDING run and schedule it on the in-process job runner."""
+        from ogi.engine.job_runner import get_job_runner
+
+        run = await self.create_pending_run(prepared=prepared, session=session)
+        runner = self._job_runner or get_job_runner()
+        runner.submit(prepared=prepared, run=run, service=self)
+        return run
+
+    async def execute_direct(
+        self,
+        *,
+        prepared: PreparedTransform,
+        session: AsyncSession,
+    ) -> tuple[TransformRun, dict]:
+        """Run inline (used by the AI investigator) and return ``(run, result)``."""
+        run = await self.create_pending_run(prepared=prepared, session=session)
+        result = await self.run_prepared(prepared=prepared, run=run, session=session)
+        return run, result

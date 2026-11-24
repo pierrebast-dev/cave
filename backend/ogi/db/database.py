@@ -13,12 +13,8 @@ import ogi.models.edge  # noqa: F401
 import ogi.models.auth  # noqa: F401
 import ogi.models.transform  # noqa: F401
 import ogi.models.api_key  # noqa: F401
-import ogi.models.plugin  # noqa: F401
-import ogi.models.user_plugin_preference  # noqa: F401
 import ogi.models.transform_settings  # noqa: F401
-import ogi.models.billing  # noqa: F401
 import ogi.models.eventing  # noqa: F401
-import ogi.models.telemetry  # noqa: F401
 import ogi.agent.models  # noqa: F401
 import ogi.agent.settings_models  # noqa: F401
 
@@ -39,8 +35,7 @@ async def init_db() -> None:
         if db_url and db_url.startswith("postgresql://"):
             db_url = db_url.replace("postgresql://", "postgresql+asyncpg://", 1)
             
-            # asyncpg does not support all the connection pooling query arguments
-            # that Supabase provides by default (like ?pgbouncer=true)
+            # asyncpg does not understand pooler query arguments such as ?pgbouncer=true
             if "?" in db_url:
                 base, query = db_url.split("?", 1)
                 params = [p for p in query.split("&") if not p.startswith("pgbouncer=")]
@@ -56,7 +51,7 @@ async def init_db() -> None:
             poolclass=pool.NullPool,
             connect_args={
                 "prepared_statement_name_func": lambda: f"__asyncpg_{uuid.uuid4()}__",
-                "prepared_statement_cache_size": 0,  # Required for PgBouncer/Supabase pooler
+                "prepared_statement_cache_size": 0,  # Required behind PgBouncer-style poolers
                 "statement_cache_size": 0
             }
         )
@@ -70,6 +65,32 @@ async def init_db() -> None:
     async_session_maker = async_sessionmaker(
         engine, class_=AsyncSession, expire_on_commit=False
     )
+
+    await ensure_local_user()
+
+
+async def ensure_local_user() -> None:
+    """Create the single implicit local user's ``profiles`` row if missing.
+
+    Tables such as api_keys / agent_user_settings / projects reference
+    ``profiles.id``; PostgreSQL enforces those foreign keys, so the row must
+    exist before anything is written for LOCAL_USER_ID.
+    """
+    from sqlalchemy.exc import IntegrityError
+
+    from ogi.local_user import LOCAL_USER_EMAIL, LOCAL_USER_ID
+    from ogi.models.auth import UserProfile
+
+    if async_session_maker is None:
+        return
+    async with async_session_maker() as session:
+        if await session.get(UserProfile, LOCAL_USER_ID) is not None:
+            return
+        session.add(UserProfile(id=LOCAL_USER_ID, email=LOCAL_USER_EMAIL, display_name="Local user"))
+        try:
+            await session.commit()
+        except IntegrityError:
+            await session.rollback()
 
 
 async def close_db() -> None:

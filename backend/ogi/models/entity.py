@@ -1,9 +1,8 @@
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Optional
+from typing import Any
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel
 from sqlmodel import Field, SQLModel, Column, JSON, DateTime
 
 
@@ -254,7 +253,6 @@ class EntityTypeTransformRef(SQLModel):
     description: str
     category: str = ""
     api_key_services: list[str] = Field(default_factory=list)
-    plugin_name: str | None = None
 
 
 class EntityTypeDocumentation(SQLModel):

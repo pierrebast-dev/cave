@@ -8,10 +8,6 @@ from httpx import ASGITransport, AsyncClient
 
 os.environ["OGI_DB_PATH"] = ":memory:"
 os.environ["OGI_USE_SQLITE"] = "true"
-os.environ["OGI_SUPABASE_URL"] = ""
-os.environ["OGI_SUPABASE_ANON_KEY"] = ""
-os.environ["OGI_SUPABASE_SERVICE_ROLE_KEY"] = ""
-os.environ["OGI_SUPABASE_JWT_SECRET"] = ""
 os.environ["OGI_API_KEY_ENCRYPTION_KEY"] = "k0f97udxEhQ4duzTQESsQNmjUG74U7SMiFd7LrD0WBE="
 
 from ogi.agent.context import AgentContextBuilder
@@ -58,26 +54,25 @@ async def _start_agent_run(client: AsyncClient, project_id: UUID, prompt: str = 
     return UUID(response.json()["id"])
 
 
-class _FakeRedis:
-    def __init__(self) -> None:
-        self.messages: list[tuple[str, str]] = []
+class _RecordingPublisher:
+    """Stand-in for the in-process event bus publisher."""
 
-    def publish(self, channel: str, payload: str) -> None:
-        self.messages.append((channel, payload))
+    def __init__(self) -> None:
+        self.messages: list[tuple[UUID, str]] = []
+
+    def __call__(self, project_id: UUID, payload: str) -> None:
+        self.messages.append((project_id, payload))
 
 
 def _build_orchestrator(*, decisions: list[LlmDecision], worker_id: str) -> AgentOrchestrator:
     assert db_module.async_session_maker is not None
     transform_engine = TransformEngine()
     transform_engine.auto_discover()
-    plugin_engine = transform_engine.load_plugins(settings.plugin_dirs)
     execution_service = TransformExecutionService(
         transform_engine_getter=lambda: transform_engine,
-        plugin_engine_getter=lambda: plugin_engine,
     )
     registry = build_default_tool_registry(
         transform_engine=transform_engine,
-        plugin_engine=plugin_engine,
         transform_execution_service=execution_service,
     )
     scripted_provider = ScriptedLLMProvider(decisions)
@@ -496,13 +491,10 @@ async def test_agent_context_builder_summarizes_older_steps(client: AsyncClient,
 
         transform_engine = TransformEngine()
         transform_engine.auto_discover()
-        plugin_engine = transform_engine.load_plugins(settings.plugin_dirs)
         registry = build_default_tool_registry(
             transform_engine=transform_engine,
-            plugin_engine=plugin_engine,
             transform_execution_service=TransformExecutionService(
                 transform_engine_getter=lambda: transform_engine,
-                plugin_engine_getter=lambda: plugin_engine,
             ),
         )
         builder = AgentContextBuilder(max_recent_steps=2)
@@ -594,13 +586,10 @@ async def test_agent_create_entity_tool_creates_linked_entity_and_expands_select
     assert db_module.async_session_maker is not None
     transform_engine = TransformEngine()
     transform_engine.auto_discover()
-    plugin_engine = transform_engine.load_plugins(settings.plugin_dirs)
     registry = build_default_tool_registry(
         transform_engine=transform_engine,
-        plugin_engine=plugin_engine,
         transform_execution_service=TransformExecutionService(
             transform_engine_getter=lambda: transform_engine,
-            plugin_engine_getter=lambda: plugin_engine,
         ),
     )
 
@@ -922,13 +911,10 @@ async def test_agent_context_builder_includes_attempt_history(client: AsyncClien
 
         transform_engine = TransformEngine()
         transform_engine.auto_discover()
-        plugin_engine = transform_engine.load_plugins(settings.plugin_dirs)
         registry = build_default_tool_registry(
             transform_engine=transform_engine,
-            plugin_engine=plugin_engine,
             transform_execution_service=TransformExecutionService(
                 transform_engine_getter=lambda: transform_engine,
-                plugin_engine_getter=lambda: plugin_engine,
             ),
         )
         builder = AgentContextBuilder(max_recent_steps=2)
@@ -965,13 +951,10 @@ async def test_agent_context_builder_includes_policy_feedback(client: AsyncClien
 
         transform_engine = TransformEngine()
         transform_engine.auto_discover()
-        plugin_engine = transform_engine.load_plugins(settings.plugin_dirs)
         registry = build_default_tool_registry(
             transform_engine=transform_engine,
-            plugin_engine=plugin_engine,
             transform_execution_service=TransformExecutionService(
                 transform_engine_getter=lambda: transform_engine,
-                plugin_engine_getter=lambda: plugin_engine,
             ),
         )
         builder = AgentContextBuilder(max_recent_steps=2)
@@ -1016,13 +999,10 @@ async def test_agent_context_builder_includes_transform_progress_summary(client:
 
         transform_engine = TransformEngine()
         transform_engine.auto_discover()
-        plugin_engine = transform_engine.load_plugins(settings.plugin_dirs)
         registry = build_default_tool_registry(
             transform_engine=transform_engine,
-            plugin_engine=plugin_engine,
             transform_execution_service=TransformExecutionService(
                 transform_engine_getter=lambda: transform_engine,
-                plugin_engine_getter=lambda: plugin_engine,
             ),
         )
         builder = AgentContextBuilder(max_recent_steps=2)
@@ -1113,12 +1093,10 @@ async def test_execute_direct_publishes_transform_events_for_worker_path(client:
 
     transform_engine = TransformEngine()
     transform_engine.auto_discover()
-    plugin_engine = transform_engine.load_plugins(settings.plugin_dirs)
-    fake_redis = _FakeRedis()
+    publisher = _RecordingPublisher()
     execution_service = TransformExecutionService(
         transform_engine_getter=lambda: transform_engine,
-        plugin_engine_getter=lambda: plugin_engine,
-        redis_getter=lambda: fake_redis,
+        publisher=publisher,
     )
 
     assert db_module.async_session_maker is not None
@@ -1135,7 +1113,7 @@ async def test_execute_direct_publishes_transform_events_for_worker_path(client:
 
     assert run.status.value == "completed"
     assert len(result["entities"]) > 0
-    event_types = [json.loads(payload)["type"] for _channel, payload in fake_redis.messages]
+    event_types = [json.loads(payload)["type"] for _project, payload in publisher.messages]
     assert event_types == ["job_submitted", "job_started", "job_completed"]
 
 

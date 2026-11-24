@@ -9,7 +9,7 @@ interface ProjectState {
   error: string | null;
   fetchProjects: () => Promise<void>;
   loadProjectById: (id: string) => Promise<void>;
-  createProject: (name: string, description?: string, is_public?: boolean) => Promise<Project>;
+  createProject: (name: string, description?: string) => Promise<Project>;
   updateProject: (id: string, data: import("../types/project").ProjectUpdate) => Promise<Project>;
   selectProject: (project: Project) => void;
   deleteProject: (id: string) => Promise<void>;
@@ -44,8 +44,8 @@ export const useProjectStore = create<ProjectState>((set, get) => ({
     }
   },
 
-  createProject: async (name, description, is_public) => {
-    const project = await api.projects.create({ name, description, is_public });
+  createProject: async (name, description) => {
+    const project = await api.projects.create({ name, description });
     set((state) => ({
       projects: [project, ...state.projects],
       currentProject: project,

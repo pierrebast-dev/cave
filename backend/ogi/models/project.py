@@ -17,14 +17,6 @@ class Project(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc), sa_column=Column(DateTime(timezone=True)))
 
 
-class ProjectBookmark(SQLModel, table=True):
-    __tablename__ = "project_bookmarks"
-
-    user_id: UUID = Field(primary_key=True, foreign_key="profiles.id", ondelete="CASCADE")
-    project_id: UUID = Field(primary_key=True, foreign_key="projects.id", ondelete="CASCADE")
-    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc), sa_column=Column(DateTime(timezone=True)))
-
-
 class ProjectCreate(SQLModel):
     name: str
     description: str = ""
@@ -35,26 +27,3 @@ class ProjectUpdate(SQLModel):
     name: str | None = None
     description: str | None = None
     is_public: bool | None = None
-
-
-class ProjectWithRole(SQLModel):
-    id: UUID
-    name: str
-    description: str = ""
-    owner_id: Optional[UUID] = None
-    is_public: bool = False
-    created_at: datetime
-    updated_at: datetime
-    role: str
-
-
-class ProjectDiscoverRead(SQLModel):
-    id: UUID
-    name: str
-    description: str = ""
-    owner_id: Optional[UUID] = None
-    owner_name: str = ""
-    is_public: bool = True
-    created_at: datetime
-    updated_at: datetime
-    is_bookmarked: bool = False

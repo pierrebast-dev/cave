@@ -62,7 +62,6 @@ def betweenness_centrality(engine: GraphEngine) -> dict[UUID, float]:
 def closeness_centrality(engine: GraphEngine) -> dict[UUID, float]:
     """Inverse of average shortest path length to all other nodes."""
     nodes = list(engine.entities.keys())
-    n = len(nodes)
     result: dict[UUID, float] = {}
 
     for s in nodes:

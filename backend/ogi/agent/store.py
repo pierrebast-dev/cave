@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
 
-from sqlalchemy import and_, exists, func, or_, update
+from sqlalchemy import and_, exists, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 

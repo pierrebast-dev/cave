@@ -9,12 +9,12 @@ import { ENTITY_TYPE_META } from "../types/entity";
 import { isCustomSvgIcon, resolveEntityIconName } from "../lib/entityIconRegistry";
 import { LazyLucideIcon } from "./LazyLucideIcon";
 import { ProtectedMediaImage } from "./ProtectedMediaImage";
-import { useThemeStore } from "../stores/themeStore";
 import {
   BASE_EDGE_COLOR,
   getGraphPalette,
   themedEdgeColor,
   themedEntityColor,
+  APP_THEME,
   type LabelStyle,
 } from "../lib/graphTheme";
 
@@ -164,7 +164,7 @@ export function GraphCanvas() {
     connectionDraft,
   } = useGraphStore();
   const { currentProject } = useProjectStore();
-  const resolvedTheme = useThemeStore((state) => state.resolvedTheme);
+  const resolvedTheme = APP_THEME;
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
   const [nodeVisualOverlays, setNodeVisualOverlays] = useState<NodeVisualOverlay[]>([]);
   const [selectionBox, setSelectionBox] = useState<null | {
@@ -224,7 +224,7 @@ export function GraphCanvas() {
     }
 
     // Initial colours only; the reducer effect below re-applies them when the theme changes.
-    const palette = getGraphPalette(useThemeStore.getState().resolvedTheme);
+    const palette = getGraphPalette(APP_THEME);
     const renderer = new Sigma(graph, containerRef.current, {
       renderEdgeLabels: true,
       defaultEdgeType: "arrow",
@@ -279,7 +279,6 @@ export function GraphCanvas() {
       // Only drag on left-click (button 0), ignore right-click
       if ((event.original as MouseEvent).button !== 0) return;
 
-      if (currentProjectRef.current?.role === "viewer") return;
       if (pinnedNodeIdsRef.current.has(node)) return;
 
       const ds = dragStateRef.current;
@@ -639,7 +638,7 @@ export function GraphCanvas() {
       hiddenEdgeIds,
       projectName: currentProject?.name ?? "graph",
       backgroundColor,
-      palette: getGraphPalette(useThemeStore.getState().resolvedTheme),
+      palette: getGraphPalette(APP_THEME),
     });
   }, [currentProject?.name, entities, graph, hiddenEdgeIds, hiddenNodeIds]);
 
@@ -709,7 +708,7 @@ export function GraphCanvas() {
         kind: "icon",
         icon: customIcon!,
         color: getContrastIconColor(
-          themedEntityColor(String(attrs.color ?? ""), useThemeStore.getState().resolvedTheme),
+          themedEntityColor(String(attrs.color ?? ""), APP_THEME),
         ),
       });
     });

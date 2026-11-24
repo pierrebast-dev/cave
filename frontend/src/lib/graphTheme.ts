@@ -1,4 +1,8 @@
-import type { ResolvedTheme } from "../stores/themeStore";
+/** Only the dark theme is used by the app; the light palette is kept for future theming. */
+export type ResolvedTheme = "dark" | "light";
+
+/** The app is dark-only for now. */
+export const APP_THEME: ResolvedTheme = "dark";
 
 /**
  * Colour stored on graph edges. Sigma draws on a canvas, so CSS theme tokens do not

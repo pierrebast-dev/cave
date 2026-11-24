@@ -3,9 +3,9 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 
 from ogi.models import Edge, EdgeCreate, EdgeUpdate
-from ogi.api.dependencies import get_edge_store, get_graph_engine
-from ogi.api.auth import require_project_editor, require_project_viewer
+from ogi.api.dependencies import get_edge_store, get_graph_engine, require_project
 from ogi.store.edge_store import EdgeStore
+from ogi.models.project import Project
 
 router = APIRouter(prefix="/projects/{project_id}/edges", tags=["edges"])
 
@@ -14,7 +14,7 @@ router = APIRouter(prefix="/projects/{project_id}/edges", tags=["edges"])
 async def create_edge(
     project_id: UUID,
     data: EdgeCreate,
-    _role: str = Depends(require_project_editor),
+    _project: Project = Depends(require_project),
     store: EdgeStore = Depends(get_edge_store),
 ) -> Edge:
     try:
@@ -32,7 +32,7 @@ async def create_edge(
 @router.get("", response_model=list[Edge])
 async def list_edges(
     project_id: UUID,
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
     store: EdgeStore = Depends(get_edge_store),
 ) -> list[Edge]:
     return await store.list_by_project(project_id)
@@ -43,7 +43,7 @@ async def update_edge(
     project_id: UUID,
     edge_id: UUID,
     data: EdgeUpdate,
-    _role: str = Depends(require_project_editor),
+    _project: Project = Depends(require_project),
     store: EdgeStore = Depends(get_edge_store),
 ) -> Edge:
     edge = await store.update(edge_id, data)
@@ -63,7 +63,7 @@ async def update_edge(
 async def delete_edge(
     project_id: UUID,
     edge_id: UUID,
-    _role: str = Depends(require_project_editor),
+    _project: Project = Depends(require_project),
     store: EdgeStore = Depends(get_edge_store),
 ) -> None:
     deleted = await store.delete(edge_id)

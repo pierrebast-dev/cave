@@ -4,10 +4,10 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 
-from ogi.api.auth import require_project_viewer
-from ogi.api.dependencies import get_map_store
+from ogi.api.dependencies import get_map_store, require_project
 from ogi.models import MapPointsResponse, MapRoutesResponse
 from ogi.store.map_store import MapStore
+from ogi.models.project import Project
 
 router = APIRouter(prefix="/projects/{project_id}/map", tags=["map"])
 
@@ -18,7 +18,7 @@ async def get_map_points(
     cluster: bool = Query(True),
     zoom: int = Query(3, ge=1, le=20),
     geocode_missing: bool = Query(True),
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
     store: MapStore = Depends(get_map_store),
 ) -> MapPointsResponse:
     return await store.get_points(
@@ -33,7 +33,7 @@ async def get_map_points(
 async def get_map_routes(
     project_id: UUID,
     geocode_missing: bool = Query(True),
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
     store: MapStore = Depends(get_map_store),
 ) -> MapRoutesResponse:
     return await store.get_routes(project_id, geocode_missing=geocode_missing)

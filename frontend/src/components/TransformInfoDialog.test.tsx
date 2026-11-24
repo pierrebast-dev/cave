@@ -128,22 +128,4 @@ describe("TransformInfoDialog", () => {
     expect(api.transforms.getDocumentation).not.toHaveBeenCalled();
     unmount();
   });
-
-  it("warns that an unverified plugin can read the required API keys", async () => {
-    vi.mocked(api.transforms.getDocumentation).mockResolvedValue(
-      makeDoc({
-        source: "plugin",
-        plugin_name: "ip-to-shodan-host",
-        plugin_verification_tier: "community",
-        api_key_services: ["shodan"],
-      }),
-    );
-
-    const { container, unmount } = renderDialog();
-    await act(async () => {});
-
-    expect(container.textContent).toContain("Needs an API key for: shodan");
-    expect(container.textContent).toContain("will have access to");
-    unmount();
-  });
 });

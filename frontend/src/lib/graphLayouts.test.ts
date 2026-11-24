@@ -1,7 +1,7 @@
 import Graph from "graphology";
 import { describe, expect, it } from "vitest";
 
-import { applyGraphLayout } from "./graphLayouts";
+import { applyGraphLayout, DEFAULT_GRAPH_LAYOUT, GRAPH_LAYOUT_OPTIONS } from "./graphLayouts";
 import { EntityType, type Entity } from "../types/entity";
 
 function makeEntity(id: string, overrides: Partial<Entity> = {}): Entity {
@@ -70,4 +70,37 @@ describe("applyGraphLayout", () => {
     expect(graph.getNodeAttribute("b", "x")).not.toBe(25);
     expect(graph.getNodeAttribute("c", "x")).not.toBe(50);
   });
+
+  it("exposes only the supported layouts with force as default", () => {
+    expect(GRAPH_LAYOUT_OPTIONS.map((option) => option.id)).toEqual([
+      "force",
+      "fcose",
+      "sugiyama",
+      "circular",
+      "grid",
+    ]);
+    expect(DEFAULT_GRAPH_LAYOUT).toBe("force");
+  });
+
+  it.each(["force", "fcose", "sugiyama", "circular", "grid"] as const)(
+    "assigns finite positions with the %s layout",
+    (preset) => {
+      const graph = new Graph({ multi: true, type: "directed" });
+      const entities = new Map<string, Entity>();
+      for (const id of ["a", "b", "c", "d"]) {
+        entities.set(id, makeEntity(id));
+        graph.addNode(id, { x: 0, y: 0, size: 10 });
+      }
+      graph.addEdgeWithKey("e1", "a", "b");
+      graph.addEdgeWithKey("e2", "b", "c");
+      graph.addEdgeWithKey("e3", "a", "d");
+
+      applyGraphLayout(preset, graph, entities, { target: "all" });
+
+      for (const node of graph.nodes()) {
+        expect(Number.isFinite(graph.getNodeAttribute(node, "x"))).toBe(true);
+        expect(Number.isFinite(graph.getNodeAttribute(node, "y"))).toBe(true);
+      }
+    },
+  );
 });

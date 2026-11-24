@@ -5,16 +5,12 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from ogi.models import Entity, EntityCreate, EntityUpdate
-from ogi.api.dependencies import get_entity_store, get_graph_engine
-from ogi.api.auth import require_project_editor, require_project_viewer
+from ogi.api.dependencies import get_entity_store, get_graph_engine, require_project
 from ogi.store.entity_store import EntityStore
 from ogi.models.entity import EntityType
 from ogi.config import settings
-from ogi.media_storage import (
-    load_local_media,
-    load_supabase_media,
-    store_person_visual_image,
-)
+from ogi.media_storage import load_local_media, store_person_visual_image
+from ogi.models.project import Project
 
 router = APIRouter(prefix="/projects/{project_id}/entities", tags=["entities"])
 
@@ -38,7 +34,7 @@ class PersonImageUploadResponse(BaseModel):
 async def create_entity(
     project_id: UUID,
     data: EntityCreate,
-    _role: str = Depends(require_project_editor),
+    _project: Project = Depends(require_project),
     store: EntityStore = Depends(get_entity_store),
 ) -> Entity:
     entity = await store.create(project_id, data)
@@ -50,7 +46,7 @@ async def create_entity(
 @router.get("", response_model=list[Entity])
 async def list_entities(
     project_id: UUID,
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
     store: EntityStore = Depends(get_entity_store),
 ) -> list[Entity]:
     return await store.list_by_project(project_id)
@@ -61,7 +57,7 @@ async def upload_person_image(
     project_id: UUID,
     entity_id: UUID,
     file: UploadFile = File(...),
-    _role: str = Depends(require_project_editor),
+    _project: Project = Depends(require_project),
     store: EntityStore = Depends(get_entity_store),
 ) -> PersonImageUploadResponse:
     entity = await store.get(entity_id)
@@ -116,7 +112,7 @@ async def upload_person_image(
 async def get_person_image(
     project_id: UUID,
     entity_id: UUID,
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
     store: EntityStore = Depends(get_entity_store),
 ) -> Response:
     entity = await store.get(entity_id)
@@ -134,8 +130,6 @@ async def get_person_image(
         try:
             if backend == "local":
                 payload = load_local_media(path, content_type=content_type if isinstance(content_type, str) else None)
-            elif backend == "supabase":
-                payload = await load_supabase_media(path, content_type=content_type if isinstance(content_type, str) else None)
             else:
                 raise HTTPException(status_code=404, detail="Image not found")
         except FileNotFoundError:
@@ -159,7 +153,7 @@ async def get_person_image(
 async def get_entity(
     project_id: UUID,
     entity_id: UUID,
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
     store: EntityStore = Depends(get_entity_store),
 ) -> Entity:
     entity = await store.get(entity_id)
@@ -173,7 +167,7 @@ async def update_entity(
     project_id: UUID,
     entity_id: UUID,
     data: EntityUpdate,
-    _role: str = Depends(require_project_editor),
+    _project: Project = Depends(require_project),
     store: EntityStore = Depends(get_entity_store),
 ) -> Entity:
     entity = await store.update(entity_id, data)
@@ -188,7 +182,7 @@ async def update_entity(
 async def delete_entity(
     project_id: UUID,
     entity_id: UUID,
-    _role: str = Depends(require_project_editor),
+    _project: Project = Depends(require_project),
     store: EntityStore = Depends(get_entity_store),
 ) -> None:
     deleted = await store.delete(entity_id)
@@ -202,7 +196,7 @@ async def delete_entity(
 async def bulk_delete_entities(
     project_id: UUID,
     data: BulkDeleteEntitiesRequest,
-    _role: str = Depends(require_project_editor),
+    _project: Project = Depends(require_project),
     store: EntityStore = Depends(get_entity_store),
 ) -> BulkDeleteEntitiesResponse:
     deleted_ids = await store.delete_many(project_id, data.entity_ids)

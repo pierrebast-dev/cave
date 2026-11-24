@@ -1,7 +1,9 @@
 """Encrypted API key storage for per-user transform credentials."""
 from __future__ import annotations
 
-import base64
+import logging
+import os
+from pathlib import Path
 from uuid import UUID
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -13,8 +15,57 @@ from ogi.config import settings
 from ogi.models.api_key import ApiKey
 
 
+logger = logging.getLogger(__name__)
+
+SECRET_KEY_FILENAME = ".ogi_secret_key"
+
+
 def normalize_service_name(service_name: str) -> str:
     return service_name.strip().lower()
+
+
+def _secret_key_path() -> Path:
+    """Location of the auto-generated Fernet key: next to the SQLite DB file.
+
+    For in-memory SQLite or PostgreSQL there is no DB file, so the key lives in
+    the working directory instead.
+    """
+    if settings.use_sqlite and settings.database_path != ":memory:":
+        return settings.abs_database_path.parent / SECRET_KEY_FILENAME
+    return Path.cwd() / SECRET_KEY_FILENAME
+
+
+def load_or_create_encryption_key() -> str:
+    """Return the Fernet key used to encrypt stored API keys.
+
+    Zero-config behaviour: when ``OGI_API_KEY_ENCRYPTION_KEY`` is unset, a key
+    is generated on first use and persisted to ``<db dir>/.ogi_secret_key``
+    (permissions restricted to the owner where the OS supports it). Losing
+    that file makes previously stored API keys unreadable, so back it up with
+    the database.
+    """
+    if settings.api_key_encryption_key:
+        return settings.api_key_encryption_key
+
+    path = _secret_key_path()
+    if path.exists():
+        return path.read_text(encoding="utf-8").strip()
+
+    key = Fernet.generate_key().decode()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # O_EXCL: if another process created it concurrently, use theirs.
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return path.read_text(encoding="utf-8").strip()
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(key)
+    try:
+        os.chmod(path, 0o600)  # best effort (no-op semantics on Windows)
+    except OSError:
+        pass
+    logger.info("Generated API key encryption key at %s", path)
+    return key
 
 
 class ApiKeyStore:
@@ -104,12 +155,7 @@ class ApiKeyStore:
         if self._fernet is not None:
             return self._fernet
 
-        if not settings.api_key_encryption_key:
-            raise RuntimeError(
-                "OGI_API_KEY_ENCRYPTION_KEY is required for secure API key storage"
-            )
-
-        self._fernet = Fernet(settings.api_key_encryption_key.encode())
+        self._fernet = Fernet(load_or_create_encryption_key().encode())
         return self._fernet
 
     def _encrypt(self, plain: str) -> str:
@@ -117,13 +163,11 @@ class ApiKeyStore:
         return f"v1:{token}"
 
     def _decrypt(self, encrypted: str) -> str:
-        # Current format
-        if encrypted.startswith("v1:"):
-            token = encrypted.removeprefix("v1:")
-            try:
-                return self._get_fernet().decrypt(token.encode()).decode()
-            except InvalidToken as exc:
-                raise ValueError("Stored API key cannot be decrypted") from exc
-
-        # Legacy format fallback (base64 plaintext)
-        return base64.b64decode(encrypted.encode()).decode()
+        # Only Fernet tokens ("v1:<token>") are accepted.
+        if not encrypted.startswith("v1:"):
+            raise ValueError("Stored API key has an unsupported format")
+        token = encrypted.removeprefix("v1:")
+        try:
+            return self._get_fernet().decrypt(token.encode()).decode()
+        except InvalidToken as exc:
+            raise ValueError("Stored API key cannot be decrypted") from exc

@@ -5,18 +5,18 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 
-from ogi.api.auth import get_current_user, require_project_editor, require_project_viewer
-from ogi.api.dependencies import get_audit_log_store, get_project_event_store
+from ogi.api.dependencies import get_audit_log_store, get_project_event_store, require_project
 from ogi.models import (
     AuditLog,
     AuditLogCreate,
     LocationAggregate,
     ProjectEventsResponse,
     TemporalGeoConventions,
-    UserProfile,
 )
 from ogi.store.audit_log_store import AuditLogStore
 from ogi.store.project_event_store import ProjectEventStore
+from ogi.local_user import LOCAL_USER_ID
+from ogi.models.project import Project
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["events"])
 
@@ -27,7 +27,7 @@ async def list_project_events(
     since: datetime | None = Query(None, description="Include events on/after this ISO timestamp"),
     until: datetime | None = Query(None, description="Include events on/before this ISO timestamp"),
     limit: int = Query(200, ge=1, le=1000),
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
     store: ProjectEventStore = Depends(get_project_event_store),
 ) -> ProjectEventsResponse:
     items = await store.list_events(project_id, since=since, until=until, limit=limit)
@@ -38,7 +38,7 @@ async def list_project_events(
 async def list_project_locations(
     project_id: UUID,
     limit: int = Query(200, ge=1, le=1000),
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
     store: ProjectEventStore = Depends(get_project_event_store),
 ) -> list[LocationAggregate]:
     return await store.list_locations(project_id, limit=limit)
@@ -48,18 +48,17 @@ async def list_project_locations(
 async def create_audit_log(
     project_id: UUID,
     data: AuditLogCreate,
-    current_user: UserProfile = Depends(get_current_user),
-    _role: str = Depends(require_project_editor),
+    _project: Project = Depends(require_project),
     store: AuditLogStore = Depends(get_audit_log_store),
 ) -> AuditLog:
-    return await store.create(project_id, current_user.id, data)
+    return await store.create(project_id, LOCAL_USER_ID, data)
 
 
 @router.get("/audit-logs", response_model=list[AuditLog])
 async def list_audit_logs(
     project_id: UUID,
     limit: int = Query(200, ge=1, le=1000),
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
     store: AuditLogStore = Depends(get_audit_log_store),
 ) -> list[AuditLog]:
     return await store.list_by_project(project_id, limit=limit)

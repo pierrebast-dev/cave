@@ -3,12 +3,12 @@ from logging.config import fileConfig
 
 from sqlalchemy import pool
 from sqlalchemy.engine import Connection
-from sqlalchemy.ext.asyncio import async_engine_from_config, create_async_engine
+from sqlalchemy.ext.asyncio import create_async_engine
 from sqlmodel import SQLModel
 
 from alembic import context
 from ogi.config import settings
-from ogi import models  # Assuming importing models loads all SQLModel components
+from ogi import models  # noqa: F401  -- registers every table on SQLModel.metadata
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
@@ -73,7 +73,12 @@ def run_migrations_offline() -> None:
 
 
 def do_run_migrations(connection: Connection) -> None:
-    context.configure(connection=connection, target_metadata=target_metadata)
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        # SQLite cannot ALTER most constraints in place; batch mode recreates tables.
+        render_as_batch=connection.dialect.name == "sqlite",
+    )
 
     with context.begin_transaction():
         context.run_migrations()
@@ -85,15 +90,16 @@ async def run_async_migrations() -> None:
 
     """
     import uuid
-    connectable = create_async_engine(
-        db_url,
-        poolclass=pool.NullPool,
-        connect_args={
+
+    # asyncpg-only options (PgBouncer-safe statement names); SQLite takes none.
+    connect_args: dict = {}
+    if not settings.use_sqlite:
+        connect_args = {
             "prepared_statement_name_func": lambda: f"__asyncpg_{uuid.uuid4()}__",
             "prepared_statement_cache_size": 0,
-            "statement_cache_size": 0
+            "statement_cache_size": 0,
         }
-    )
+    connectable = create_async_engine(db_url, poolclass=pool.NullPool, connect_args=connect_args)
 
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)

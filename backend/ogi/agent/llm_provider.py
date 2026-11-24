@@ -162,15 +162,21 @@ class OpenAICompatibleLLMProvider(LLMProvider):
     def __init__(
         self,
         *,
-        api_key: str,
+        api_key: str | None,
         model: str,
         base_url: str = "https://api.openai.com/v1/chat/completions",
         retry_attempts: int = 3,
+        require_api_key: bool = True,
     ) -> None:
-        self._api_key = api_key
+        self._api_key = api_key or ""
         self._model = model
         self._base_url = base_url
         self._retry_attempts = retry_attempts
+        self._require_api_key = require_api_key
+
+    @property
+    def base_url(self) -> str:
+        return self._base_url
 
     async def decide(
         self,
@@ -178,7 +184,7 @@ class OpenAICompatibleLLMProvider(LLMProvider):
         messages: list[dict[str, Any]],
         tools: list[ToolDefinition],
     ) -> LlmDecision:
-        if not self._api_key or not self._model:
+        if not self._model or (self._require_api_key and not self._api_key):
             raise RuntimeError("LLM provider is not configured")
 
         tool_schema = [tool.model_dump(mode="json") for tool in tools]
@@ -197,10 +203,9 @@ class OpenAICompatibleLLMProvider(LLMProvider):
             "temperature": 0.2,
         }
 
-        headers = {
-            "Authorization": f"Bearer {self._api_key}",
-            "Content-Type": "application/json",
-        }
+        headers = {"Content-Type": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
 
         async with httpx.AsyncClient(timeout=60.0) as client:
             for attempt in range(1, self._retry_attempts + 1):
@@ -317,12 +322,19 @@ PROVIDER_DEFAULT_MODELS: dict[str, str] = {
     "openai": "gpt-4.1-mini",
     "gemini": "gemini-2.5-flash",
     "anthropic": "claude-3-5-sonnet-latest",
+    "ollama": "llama3.1",
 }
+
+# Providers selectable in the AI Investigator settings.
+SUPPORTED_PROVIDERS: frozenset[str] = frozenset({"openai", "gemini", "anthropic", "ollama"})
+# Providers that talk to a local server and need no stored API key.
+KEYLESS_PROVIDERS: frozenset[str] = frozenset({"ollama"})
 
 PROVIDER_RECOMMENDED_MODELS: dict[str, list[str]] = {
     "openai": ["gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini", "gpt-4o"],
     "gemini": ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
     "anthropic": ["claude-3-5-sonnet-latest", "claude-3-5-haiku-latest", "claude-3-opus-latest"],
+    "ollama": ["llama3.1", "qwen2.5", "mistral"],
 }
 
 
@@ -334,10 +346,43 @@ def normalize_provider(value: str | None) -> str:
 
 
 def provider_service_name(provider: str) -> str:
+    """API-key service name for a provider ("" when no key is needed)."""
     normalized = normalize_provider(provider)
-    if normalized == "anthropic":
-        return "anthropic"
+    if normalized in KEYLESS_PROVIDERS:
+        return ""
     return normalized
+
+
+def provider_requires_api_key(provider: str) -> bool:
+    return normalize_provider(provider) not in KEYLESS_PROVIDERS
+
+
+def ollama_chat_completions_url() -> str:
+    return f"{settings.ollama_base_url.rstrip('/')}/chat/completions"
+
+
+def build_ollama_provider(model: str) -> "OpenAICompatibleLLMProvider":
+    """Ollama exposes an OpenAI-compatible API; no API key is required."""
+    return OpenAICompatibleLLMProvider(
+        api_key=None,
+        model=model,
+        base_url=ollama_chat_completions_url(),
+        retry_attempts=settings.llm_retry_max_attempts,
+        require_api_key=False,
+    )
+
+
+async def _ollama_list_models() -> list[AgentModelOption]:
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.get(f"{settings.ollama_base_url.rstrip('/')}/models")
+        response.raise_for_status()
+        data = response.json().get("data", [])
+    models = [
+        AgentModelOption(id=item["id"], label=item["id"], source="provider")
+        for item in data
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]
+    ]
+    return sorted(models, key=lambda item: item.id)
 
 
 def _dedupe_model_options(items: Sequence[AgentModelOption]) -> list[AgentModelOption]:
@@ -449,6 +494,19 @@ async def list_provider_models(provider: str, api_key: str | None) -> AgentModel
         AgentModelOption(id=model_id, label=model_id, source="recommended")
         for model_id in PROVIDER_RECOMMENDED_MODELS.get(normalized, [])
     ]
+    if normalized in KEYLESS_PROVIDERS:
+        try:
+            available_local = await _ollama_list_models()
+        except Exception:
+            available_local = []
+        return AgentModelCatalog(
+            provider=normalized,
+            default_model=default_model,
+            recommended_models=recommended,
+            available_models=_dedupe_model_options([*available_local, *recommended]),
+            has_api_key=True,
+        )
+
     if not api_key:
         return AgentModelCatalog(
             provider=normalized,
@@ -480,6 +538,42 @@ async def list_provider_models(provider: str, api_key: str | None) -> AgentModel
 async def test_provider_settings(provider: str, model: str, api_key: str | None) -> AgentSettingsTestResult:
     normalized = normalize_provider(provider)
     model_name = model.strip()
+    if normalized in KEYLESS_PROVIDERS:
+        if not model_name:
+            return AgentSettingsTestResult(
+                provider=normalized,
+                model=model_name,
+                success=False,
+                has_api_key=True,
+                model_found=False,
+                message="Model is required.",
+            )
+        try:
+            local_models = await _ollama_list_models()
+        except Exception as exc:
+            return AgentSettingsTestResult(
+                provider=normalized,
+                model=model_name,
+                success=False,
+                has_api_key=True,
+                model_found=False,
+                message=f"Could not reach Ollama at {settings.ollama_base_url}: {exc}",
+            )
+        ids = {item.id for item in local_models}
+        found = model_name in ids or f"{model_name}:latest" in ids
+        return AgentSettingsTestResult(
+            provider=normalized,
+            model=model_name,
+            success=found,
+            has_api_key=True,
+            model_found=found,
+            message=(
+                f"Ollama model '{model_name}' is available."
+                if found
+                else f"Ollama is reachable, but model '{model_name}' is not pulled."
+            ),
+            available_models=local_models,
+        )
     if not api_key:
         return AgentSettingsTestResult(
             provider=normalized,
@@ -545,6 +639,8 @@ async def test_provider_settings(provider: str, model: str, api_key: str | None)
 
 def build_llm_provider() -> LLMProvider:
     provider = settings.llm_provider.strip().lower()
+    if provider == "ollama":
+        return build_ollama_provider(settings.llm_model)
     if provider in {"openai", "openai-compatible"}:
         return OpenAILLMProvider(
             api_key=settings.llm_api_key,
@@ -563,6 +659,9 @@ async def build_llm_provider_for_run(
     model = run.model.strip()
     if not provider or not model:
         raise RuntimeError("AI Investigator run is missing provider or model")
+
+    if provider == "ollama":
+        return build_ollama_provider(model)
 
     service_name = str((run.config or {}).get("provider_service") or provider).strip().lower()
     api_key = await ApiKeyStore(session).get_key(run.user_id, service_name)

@@ -1,3 +1,4 @@
+import os
 import asyncio
 import logging
 import traceback
@@ -7,27 +8,20 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pathlib import Path
 
 from ogi.config import settings
 from ogi.db.database import init_db, close_db
 from ogi.engine.entity_registry import EntityRegistry
+from ogi.engine.job_runner import reset_job_runner
 from ogi.engine.transform_engine import TransformEngine
-from ogi.cli.registry import RegistryClient
-from ogi.cli.installer import TransformInstaller, get_runtime_ogi_version
-from ogi.api.dependencies import (
-    init_transform_engine,
-    init_entity_registry,
-    init_plugin_engine,
-    init_registry_client,
-    init_transform_installer,
-    init_redis,
-)
+from ogi.api.dependencies import init_transform_engine, init_entity_registry
 from ogi.api.router import api_router
-from ogi.telemetry import telemetry_manager
+from ogi.version import get_runtime_ogi_version
 
 # Configure logging so all errors are visible in the terminal
-logging.basicConfig(level=logging.DEBUG)
+# OGI_LOG_LEVEL=DEBUG for verbose logs; INFO keeps SQL and HTTP-client noise out.
+logging.basicConfig(level=os.environ.get("OGI_LOG_LEVEL", "INFO").upper())
+logging.getLogger("aiosqlite").setLevel(logging.WARNING)
 logger = logging.getLogger("ogi")
 
 
@@ -36,9 +30,9 @@ async def _run_startup_migrations() -> None:
     if settings.use_sqlite or not settings.auto_run_migrations:
         return
 
-    from ogi.db.alembic_runner import adopt_and_upgrade
+    from ogi.db.alembic_runner import upgrade_to_head
 
-    await adopt_and_upgrade()
+    await upgrade_to_head()
 
 
 async def _recover_stale_jobs() -> None:
@@ -47,13 +41,15 @@ async def _recover_stale_jobs() -> None:
     If the server crashed while jobs were in progress, those runs will never
     complete.  This prevents them from appearing stuck in the UI forever.
     """
-    from ogi.db.database import get_session
+    from ogi.db import database as db_module
     from ogi.models import TransformStatus
     from sqlmodel import select, or_
     from datetime import datetime, timezone
 
+    if db_module.async_session_maker is None:
+        return
     try:
-        async for session in get_session():
+        async with db_module.async_session_maker() as session:
             from ogi.models.transform import TransformRun
             stmt = select(TransformRun).where(
                 or_(
@@ -71,101 +67,95 @@ async def _recover_stale_jobs() -> None:
             if stale_runs:
                 await session.commit()
                 logger.info("Recovered %d stale transform runs", len(stale_runs))
-            break
     except Exception:
         logger.exception("Failed to recover stale jobs")
+
+
+async def _run_agent_worker(transform_engine: TransformEngine) -> None:
+    """Run the AI Investigator poll loop inside the API process.
+
+    Formerly a separate ``python -m ogi.agent.run_worker`` process talking to
+    Redis; events now go to the in-process bus.
+    """
+    import os
+    import socket
+    import uuid
+
+    from ogi.agent.context import AgentContextBuilder
+    from ogi.agent.llm_provider import build_llm_provider_for_run
+    from ogi.agent.orchestrator import AgentOrchestrator, poll_orchestrator
+    from ogi.agent.tool_implementations import build_default_tool_registry
+    from ogi.db import database as db_module
+    from ogi.engine.transform_execution_service import TransformExecutionService
+
+    if db_module.async_session_maker is None:
+        raise RuntimeError("Database session factory not initialized")
+    session_factory = db_module.async_session_maker
+
+    execution_service = TransformExecutionService(
+        transform_engine_getter=lambda: transform_engine,
+    )
+    tool_registry = build_default_tool_registry(
+        transform_engine=transform_engine,
+        transform_execution_service=execution_service,
+    )
+    context_builder = AgentContextBuilder()
+    worker_id = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4()}"
+    logger.info("Starting in-process AI Investigator worker %s", worker_id)
+
+    await poll_orchestrator(
+        orchestrator_factory=lambda: AgentOrchestrator(
+            session_factory=session_factory,
+            worker_id=worker_id,
+            llm_provider_factory=lambda session, run: build_llm_provider_for_run(session=session, run=run),
+            tool_registry=tool_registry,
+            context_builder=context_builder,
+        )
+    )
+
+
+async def _cancel_task(task: asyncio.Task | None) -> None:  # type: ignore[type-arg]
+    if task is None:
+        return
+    task.cancel()
+    try:
+        await task
+    except (asyncio.CancelledError, Exception):
+        pass
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await _run_startup_migrations()
 
-    # Startup DB connection
+    # Startup DB connection (also ensures the local user row exists)
     await init_db()
 
-    from ogi.api.auth import auth_enabled
-
-    if not auth_enabled():
-        logger.warning(
-            "Authentication is disabled (OGI_SUPABASE_URL / OGI_SUPABASE_ANON_KEY are not set): "
-            "every request runs as one local user with admin rights, including installing plugins. "
-            "Only run this mode on a machine or network you trust."
-        )
+    if settings.api_token:
+        logger.info("API token protection is enabled for /api/v1")
+    else:
+        logger.info("API token protection is disabled (OGI_API_TOKEN unset): trusted local use only")
 
     registry = EntityRegistry.instance()
     init_entity_registry(registry)
 
     transform_engine = TransformEngine()
     transform_engine.auto_discover()
-    plugin_engine = transform_engine.load_plugins(settings.plugin_dirs)
     init_transform_engine(transform_engine)
-    init_plugin_engine(plugin_engine)
 
-    # Initialize registry client and installer
-    from datetime import timedelta
-    registry_client = RegistryClient(
-        repo=settings.registry_repo,
-        cache_ttl=timedelta(seconds=settings.registry_cache_ttl),
-    )
-    init_registry_client(registry_client)
+    # Runs left PENDING/RUNNING by a previous process can never finish.
+    await _recover_stale_jobs()
+    job_runner = reset_job_runner()
 
-    plugins_dir = Path(settings.plugin_dirs[0]).resolve()
-    installer = TransformInstaller(
-        registry=registry_client,
-        plugins_dir=plugins_dir,
-        ogi_version=app.version,
-    )
-    init_transform_installer(installer)
-
-    # Initialize Redis + RQ queue
-    pubsub_task: asyncio.Task | None = None  # type: ignore[type-arg]
-    telemetry_task: asyncio.Task | None = None  # type: ignore[type-arg]
-    try:
-        from redis import Redis
-        from rq import Queue
-
-        redis_conn = Redis.from_url(settings.redis_url)
-        redis_conn.ping()  # verify connectivity
-        queue = Queue(settings.rq_queue_name, connection=redis_conn)
-        init_redis(redis_conn, queue)
-        logger.info("Redis connected at %s", settings.redis_url)
-
-        # Recover stale jobs from previous crash
-        await _recover_stale_jobs()
-
-        # Start Redis pub/sub → WebSocket bridge
-        from ogi.api.websocket import redis_pubsub_listener
-        pubsub_task = asyncio.create_task(redis_pubsub_listener())
-
-    except Exception:
-        logger.warning("Redis not available — transforms will fail to enqueue. Start Redis to enable the job queue.")
-
-    from ogi.db.database import async_session_maker
-
-    if settings.effective_telemetry_enabled and async_session_maker is not None:
-        try:
-            async with async_session_maker() as session:
-                await telemetry_manager.run_due_cycle(session)
-        except Exception:
-            logger.exception("Initial telemetry cycle failed")
-        telemetry_task = asyncio.create_task(telemetry_manager.telemetry_loop(async_session_maker))
+    agent_task: asyncio.Task | None = None  # type: ignore[type-arg]
+    if settings.agent_worker_enabled:
+        agent_task = asyncio.create_task(_run_agent_worker(transform_engine), name="agent-worker")
 
     yield
 
     # Shutdown
-    if pubsub_task is not None:
-        pubsub_task.cancel()
-        try:
-            await pubsub_task
-        except asyncio.CancelledError:
-            pass
-    if telemetry_task is not None:
-        telemetry_task.cancel()
-        try:
-            await telemetry_task
-        except asyncio.CancelledError:
-            pass
-
+    await _cancel_task(agent_task)
+    await job_runner.stop()
     await close_db()
 
 

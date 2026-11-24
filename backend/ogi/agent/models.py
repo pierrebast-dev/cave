@@ -6,7 +6,7 @@ from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field as PydanticField
-from sqlalchemy import Enum as SAEnum, Text
+from sqlalchemy import Enum as SAEnum, Index, text
 from sqlmodel import Column, DateTime, Field, JSON, SQLModel
 
 
@@ -161,6 +161,25 @@ class AgentProjectMemory(SQLModel, table=True):
 
 class AgentStep(SQLModel, table=True):
     __tablename__ = "agent_steps"
+    # Partial indexes backing the investigator's step-claim queries.
+    __table_args__ = (
+        Index(
+            "ix_agent_steps_claimable_created_step",
+            "status",
+            "created_at",
+            "step_number",
+            postgresql_where=text("status IN ('pending', 'approved')"),
+            sqlite_where=text("status IN ('pending', 'approved')"),
+        ),
+        Index(
+            "ix_agent_steps_running_claimed_created_step",
+            "claimed_at",
+            "created_at",
+            "step_number",
+            postgresql_where=text("status = 'running'"),
+            sqlite_where=text("status = 'running'"),
+        ),
+    )
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     run_id: UUID = Field(foreign_key="agent_runs.id", ondelete="CASCADE", index=True)

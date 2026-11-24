@@ -1,8 +1,7 @@
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel
 from sqlmodel import Field, SQLModel, Column, JSON, DateTime
 
 

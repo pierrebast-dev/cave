@@ -3,7 +3,6 @@ import type { Entity, EntityCreate, EntityUpdate, EntityTypeDocumentation, Entit
 import type { Edge, EdgeCreate, EdgeUpdate } from "../types/edge";
 import type { GraphData } from "../types/graph";
 import type { TransformDocumentation, TransformInfo, TransformRun, TransformConfig, TransformSettingsResponse } from "../types/transform";
-import type { RegistryIndex, RegistryTransform, PluginInfo, PluginApiKeyUsageReportItem, UpdateCheckItem } from "../types/registry";
 import type { AuditLogEntry, LocationAggregate, ProjectEventsResponse } from "../types/eventing";
 import type { TimelineResponse } from "../types/timeline";
 import type { MapPointsResponse, MapRoutesResponse } from "../types/map";
@@ -16,7 +15,6 @@ import type {
   AgentStep,
   StartAgentRunRequest,
 } from "../types/agent";
-import { supabase } from "../lib/supabase";
 
 interface GraphStats {
   entity_count: number;
@@ -39,10 +37,6 @@ interface ImportSummary {
   edges_skipped: number;
 }
 
-interface CloudExportResponse {
-  url: string;
-}
-
 interface PersonImageUploadResponse {
   image_url: string;
   storage_backend: string;
@@ -50,31 +44,10 @@ interface PersonImageUploadResponse {
 }
 
 interface CapabilitiesResponse {
-  cloud_export_enabled: boolean;
-  deployment_mode: string;
-  cloud_billing_enabled: boolean;
-  stripe_checkout_enabled: boolean;
-  telemetry_enabled: boolean;
-  telemetry_level: string;
-  telemetry_admin_enabled: boolean;
-  telemetry_docs_url: string;
-}
-
-interface BillingStatus {
-  billing_enabled: boolean;
-  checkout_enabled: boolean;
-  subscribed: boolean;
-  subscription_status: string;
-  plan_name: string;
-  amount_cents: number;
-  currency: string;
-  free_transform_cooldown_seconds: number;
-  paid_transform_cooldown_seconds: number;
-  cancel_at_period_end: boolean;
-  current_period_end: string | null;
-  last_transform_run_at: string | null;
-  next_allowed_transform_at: string | null;
-  retry_after_seconds: number;
+  version: string;
+  database: string;
+  api_token_required: boolean;
+  llm_configured: boolean;
 }
 
 class ApiError extends Error {
@@ -101,99 +74,44 @@ class ApiError extends Error {
   }
 }
 
-interface TelemetryOverview {
-  active_instances_30d: number;
-  self_hosted_instances_30d: number;
-  cloud_instances_30d: number;
-  latest_metric_date: string | null;
-  recent_versions: { version: string; count: number }[];
-}
-
-interface TelemetryTransformSnapshot {
-  name: string;
-  version: string;
-}
-
-interface TelemetryInstanceSummary {
-  instance_id: string;
-  first_seen_at: string;
-  last_seen_at: string;
-  instance_created_at: string | null;
-  latest_ogi_version: string;
-  latest_telemetry_level: string;
-  deployment_mode: string;
-  latest_country_code: string | null;
-  installed_transforms: TelemetryTransformSnapshot[];
-}
-
-interface DiscoverProject {
-  id: string;
-  name: string;
-  description: string;
-  owner_id: string | null;
-  owner_name: string;
-  is_public: boolean;
-  created_at: string;
-  updated_at: string;
-  is_bookmarked: boolean;
-}
-
-interface MyProjectItem extends DiscoverProject {
-  source: "owned" | "member" | "bookmarked";
-  role: string;
-}
-
-interface ProjectMember {
-  project_id: string;
-  user_id: string;
-  role: string;
-  display_name: string;
-  email: string;
-}
-
-interface ProjectMemberCreate {
-  email: string;
-  role: string;
-}
-
-interface ProjectMemberUpdate {
-  role: string;
-}
-
-interface InstallResult {
-  slug: string;
-  version: string;
-  files_installed: number;
-  message: string;
-}
-
 const BASE_URL = "/api/v1";
 
-async function getAuthHeaders(): Promise<Record<string, string>> {
-  if (!supabase) return {};
-  const { data: { session } } = await supabase.auth.getSession();
-  if (session?.access_token) {
-    return { Authorization: `Bearer ${session.access_token}` };
+export const API_TOKEN_STORAGE_KEY = "ogi.apiToken";
+
+/** Optional local API token (single-user mode). Sent as a Bearer header when set. */
+export function getApiToken(): string | null {
+  try {
+    const token = typeof localStorage !== "undefined" ? localStorage.getItem(API_TOKEN_STORAGE_KEY) : null;
+    return token && token.trim().length > 0 ? token.trim() : null;
+  } catch {
+    return null;
   }
-  return {};
+}
+
+function getAuthHeaders(): Record<string, string> {
+  const token = getApiToken();
+  return token ? { Authorization: "Bearer " + token } : {};
+}
+
+/** Append the optional API token as a `token` query param (WebSocket URLs can't carry headers). */
+export function withApiToken(url: string): string {
+  const token = getApiToken();
+  if (!token) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const authHeaders = await getAuthHeaders();
+  const authHeaders = getAuthHeaders();
   const res = await fetch(`${BASE_URL}${path}`, {
+    ...options,
     headers: {
       "Content-Type": "application/json",
       ...authHeaders,
       ...options?.headers,
     },
-    ...options,
   });
   if (res.status === 401) {
-    // Session expired or invalid — trigger sign-out
-    if (supabase) {
-      await supabase.auth.signOut();
-    }
-    throw new Error("Unauthorized — please sign in again");
+    throw new ApiError("Unauthorized — check the API token (localStorage 'ogi.apiToken')", { status: 401 });
   }
   if (!res.ok) {
     const body = await res.text();
@@ -226,19 +144,16 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 async function requestBlob(path: string, options?: RequestInit): Promise<Blob> {
-  const authHeaders = await getAuthHeaders();
+  const authHeaders = getAuthHeaders();
   const res = await fetch(`${BASE_URL}${path}`, {
+    ...options,
     headers: {
       ...authHeaders,
       ...options?.headers,
     },
-    ...options,
   });
   if (res.status === 401) {
-    if (supabase) {
-      await supabase.auth.signOut();
-    }
-    throw new Error("Unauthorized — please sign in again");
+    throw new Error("Unauthorized — check the API token");
   }
   if (!res.ok) {
     const body = await res.text();
@@ -253,25 +168,8 @@ export const api = {
     capabilities: () => request<CapabilitiesResponse>("/settings/capabilities"),
   },
 
-  billing: {
-    status: () => request<BillingStatus>("/billing/status"),
-    checkoutSession: () =>
-      request<{ url: string }>("/billing/checkout-session", { method: "POST" }),
-    customerPortal: () =>
-      request<{ url: string }>("/billing/customer-portal", { method: "POST" }),
-    cancelSubscription: () =>
-      request<BillingStatus>("/billing/subscription/cancel", { method: "POST" }),
-  },
-
-  telemetry: {
-    overview: () => request<TelemetryOverview>("/telemetry/admin/overview"),
-    instances: (limit = 50) =>
-      request<TelemetryInstanceSummary[]>(`/telemetry/admin/instances?limit=${limit}`),
-  },
-
   projects: {
     list: () => request<Project[]>("/projects"),
-    my: () => request<MyProjectItem[]>("/projects/my"),
     get: (id: string) => request<Project>(`/projects/${id}`),
     create: (data: ProjectCreate) =>
       request<Project>("/projects", { method: "POST", body: JSON.stringify(data) }),
@@ -282,10 +180,6 @@ export const api = {
       }),
     delete: (id: string) =>
       request<void>(`/projects/${id}`, { method: "DELETE" }),
-    bookmark: (id: string) =>
-      request<{ status: string }>(`/projects/${id}/bookmark`, { method: "POST" }),
-    unbookmark: (id: string) =>
-      request<void>(`/projects/${id}/bookmark`, { method: "DELETE" }),
   },
 
   entities: {
@@ -316,7 +210,7 @@ export const api = {
         }
       ),
     uploadPersonImage: async (projectId: string, entityId: string, file: File) => {
-      const authHeaders = await getAuthHeaders();
+      const authHeaders = getAuthHeaders();
       const formData = new FormData();
       formData.append("file", file);
       const res = await fetch(`${BASE_URL}/projects/${projectId}/entities/${entityId}/person-image`, {
@@ -325,10 +219,7 @@ export const api = {
         body: formData,
       });
       if (res.status === 401) {
-        if (supabase) {
-          await supabase.auth.signOut();
-        }
-        throw new Error("Unauthorized — please sign in again");
+        throw new Error("Unauthorized — check the API token");
       }
       if (!res.ok) {
         const body = await res.text();
@@ -387,13 +278,13 @@ export const api = {
       `${BASE_URL}/projects/${projectId}/export/csv`,
     graphml: (projectId: string) =>
       `${BASE_URL}/projects/${projectId}/export/graphml`,
-    cloud: (projectId: string, format: "json" | "csv" | "graphml") =>
-      request<CloudExportResponse>(`/projects/${projectId}/export/${format}?cloud=true`),
+    download: (projectId: string, format: "json" | "csv" | "graphml") =>
+      requestBlob(`/projects/${projectId}/export/${format}`),
   },
 
   import: {
     json: async (projectId: string, file: File) => {
-      const authHeaders = await getAuthHeaders();
+      const authHeaders = getAuthHeaders();
       const formData = new FormData();
       formData.append("file", file);
       const res = await fetch(`${BASE_URL}/projects/${projectId}/import/json`, {
@@ -405,7 +296,7 @@ export const api = {
       return res.json() as Promise<ImportSummary>;
     },
     csv: async (projectId: string, file: File) => {
-      const authHeaders = await getAuthHeaders();
+      const authHeaders = getAuthHeaders();
       const formData = new FormData();
       formData.append("file", file);
       const res = await fetch(`${BASE_URL}/projects/${projectId}/import/csv`, {
@@ -417,7 +308,7 @@ export const api = {
       return res.json() as Promise<ImportSummary>;
     },
     graphml: async (projectId: string, file: File) => {
-      const authHeaders = await getAuthHeaders();
+      const authHeaders = getAuthHeaders();
       const formData = new FormData();
       formData.append("file", file);
       const res = await fetch(`${BASE_URL}/projects/${projectId}/import/graphml`, {
@@ -429,7 +320,7 @@ export const api = {
       return res.json() as Promise<ImportSummary>;
     },
     maltego: async (projectId: string, file: File) => {
-      const authHeaders = await getAuthHeaders();
+      const authHeaders = getAuthHeaders();
       const formData = new FormData();
       formData.append("file", file);
       const res = await fetch(`${BASE_URL}/projects/${projectId}/import/maltego`, {
@@ -488,37 +379,6 @@ export const api = {
       }),
     delete: (serviceName: string) =>
       request<void>(`/settings/api-keys/${serviceName}`, { method: "DELETE" }),
-  },
-
-  plugins: {
-    list: () => request<PluginInfo[]>("/plugins"),
-    get: (name: string) => request<PluginInfo>(`/plugins/${name}`),
-    apiKeyUsageReport: () => request<PluginApiKeyUsageReportItem[]>("/plugins/api-key-usage-report"),
-    enable: (name: string) =>
-      request<PluginInfo>(`/plugins/${name}/enable`, { method: "POST" }),
-    disable: (name: string) =>
-      request<PluginInfo>(`/plugins/${name}/disable`, { method: "POST" }),
-    reload: (name: string) =>
-      request<PluginInfo>(`/plugins/${name}/reload`, { method: "POST" }),
-  },
-
-  members: {
-    list: (projectId: string) =>
-      request<ProjectMember[]>(`/projects/${projectId}/members`),
-    add: (projectId: string, data: ProjectMemberCreate) =>
-      request<ProjectMember>(`/projects/${projectId}/members`, {
-        method: "POST",
-        body: JSON.stringify(data),
-      }),
-    update: (projectId: string, userId: string, data: ProjectMemberUpdate) =>
-      request<ProjectMember>(`/projects/${projectId}/members/${userId}`, {
-        method: "PATCH",
-        body: JSON.stringify(data),
-      }),
-    remove: (projectId: string, userId: string) =>
-      request<void>(`/projects/${projectId}/members/${userId}`, {
-        method: "DELETE",
-      }),
   },
 
   eventing: {
@@ -599,33 +459,7 @@ export const api = {
       ),
   },
 
-  discover: {
-    list: (search?: string) => {
-      const params = search ? `?q=${encodeURIComponent(search)}` : "";
-      return request<DiscoverProject[]>(`/discover${params}`);
-    },
-  },
-
-  registry: {
-    index: () => request<RegistryIndex>("/registry/index"),
-    checkUpdates: () => request<UpdateCheckItem[]>("/registry/check-updates"),
-    search: (q?: string, category?: string, tier?: string) => {
-      const params = new URLSearchParams();
-      if (q) params.set("q", q);
-      if (category) params.set("category", category);
-      if (tier) params.set("tier", tier);
-      const qs = params.toString();
-      return request<RegistryTransform[]>(`/registry/search${qs ? `?${qs}` : ""}`);
-    },
-    install: (slug: string) =>
-      request<InstallResult>(`/registry/install/${slug}`, { method: "POST" }),
-    remove: (slug: string) =>
-      request<{ status: string; slug: string }>(`/registry/remove/${slug}`, { method: "DELETE" }),
-    update: (slug: string) =>
-      request<InstallResult>(`/registry/update/${slug}`, { method: "POST" }),
-  },
 };
 
-export type { DiscoverProject, MyProjectItem, ProjectMember };
-export type { BillingStatus, CapabilitiesResponse, TelemetryOverview, TelemetryInstanceSummary };
+export type { CapabilitiesResponse };
 export { ApiError };

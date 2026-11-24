@@ -8,8 +8,7 @@ import type {
 } from "../types/entity";
 import { api } from "../api/client";
 import { getEntityIconComponent, isCustomSvgIcon } from "../lib/entityIconRegistry";
-import { themedEntityColor } from "../lib/graphTheme";
-import { useThemeStore } from "../stores/themeStore";
+import { themedEntityColor, APP_THEME } from "../lib/graphTheme";
 
 interface EntityInfoDialogProps {
   open: boolean;
@@ -19,7 +18,7 @@ interface EntityInfoDialogProps {
 }
 
 function EntityTypeIcon({ icon, color }: { icon: string; color: string }) {
-  const resolvedTheme = useThemeStore((state) => state.resolvedTheme);
+  const resolvedTheme = APP_THEME;
   if (!icon) return null;
   if (isCustomSvgIcon(icon)) {
     return (

@@ -19,10 +19,8 @@ import { useProjectStore } from "../stores/projectStore";
 import type { TransformInfo } from "../types/transform";
 import { api } from "../api/client";
 import { getSigmaRef } from "../stores/sigmaRef";
-import { useIsViewer } from "../hooks/useIsViewer";
 import { resolveEntityIconName } from "../lib/entityIconRegistry";
 import { ENTITY_TYPE_META, EntityType } from "../types/entity";
-import { openBillingCooldownDialog } from "../lib/billingCooldownDialog";
 const ChangeIconDialog = lazy(() =>
   import("./ChangeIconDialog").then((module) => ({ default: module.ChangeIconDialog })),
 );
@@ -71,7 +69,6 @@ export function ContextMenu() {
     cancelConnectionDraft,
   } = useGraphStore();
   const { currentProject } = useProjectStore();
-  const isViewer = useIsViewer();
 
   const entity = menu.id && menu.type === "node" ? entities.get(menu.id) : null;
   const isPinned = Boolean(menu.id && pinnedNodeIds.has(menu.id));
@@ -350,7 +347,6 @@ export function ContextMenu() {
         toast.error(`${name}: ${run.error}`);
       }
     } catch (e) {
-      if (openBillingCooldownDialog(e)) return;
       const msg = e instanceof Error ? e.message : String(e);
       toast.error(`Transform failed: ${msg}`);
     } finally {
@@ -386,29 +382,24 @@ export function ContextMenu() {
             Expand Neighbors
           </button>
 
-          {!isViewer && (
-            <button onClick={handleEditProperties} className={itemClass}>
+                      <button onClick={handleEditProperties} className={itemClass}>
               <Pencil size={12} />
               Edit Properties...
             </button>
-          )}
 
-          {!isViewer && (
-            <button onClick={handleOpenChangeIcon} className={itemClass}>
+                      <button onClick={handleOpenChangeIcon} className={itemClass}>
               <Palette size={12} />
               Change Icon...
             </button>
-          )}
 
-          {!isViewer && isPersonNode && (
+          {isPersonNode && (
             <button onClick={handleOpenChangeImage} className={itemClass}>
               <ImageIcon size={12} />
               Change Image...
             </button>
           )}
 
-          {!isViewer && (
-            <>
+                      <>
               <button onClick={handleStartConnection} className={itemClass}>
                 <Link2 size={12} />
                 {isConnectionSource ? "Cancel Connection" : "Start Connection"}
@@ -429,14 +420,13 @@ export function ContextMenu() {
                 Hide Connected Edges
               </button>
             </>
-          )}
 
           <button onClick={handleCopyValue} className={itemClass}>
             <Copy size={12} />
             Copy Value
           </button>
 
-          {!isViewer && transforms.length > 0 && (
+          {transforms.length > 0 && (
             <>
               <div className="border-t border-border my-1" />
               {showTransforms ? (
@@ -467,19 +457,17 @@ export function ContextMenu() {
             </>
           )}
 
-          {!isViewer && (
-            <>
+                      <>
               <div className="border-t border-border my-1" />
               <button onClick={handleDelete} className={`${itemClass} text-danger hover:text-danger`}>
                 <Trash2 size={12} />
                 Delete Entity
               </button>
             </>
-          )}
             </>
           )}
 
-          {menu.type === "edge" && !isViewer && (
+          {menu.type === "edge" && (
             <>
               <button onClick={handleHideEdge} className={itemClass}>
                 <EyeOff size={12} />

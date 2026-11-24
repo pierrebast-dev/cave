@@ -10,11 +10,9 @@ import type { EntityTypeMeta } from "../types/entity";
 import { api } from "../api/client";
 import { useProjectStore } from "../stores/projectStore";
 import { useGraphStore } from "../stores/graphStore";
-import { useIsViewer } from "../hooks/useIsViewer";
 import type { LocationSuggestion } from "../types/location";
 import { getEntityIconComponent, isCustomSvgIcon } from "../lib/entityIconRegistry";
-import { themedEntityColor } from "../lib/graphTheme";
-import { useThemeStore } from "../stores/themeStore";
+import { themedEntityColor, APP_THEME } from "../lib/graphTheme";
 import { EntityInfoDialog } from "./EntityInfoDialog";
 
 const ENTITY_VALUE_PLACEHOLDERS: Partial<Record<EntityType, string>> = {
@@ -56,8 +54,7 @@ export function EntityPalette() {
   const suggestionTimer = useRef<number | null>(null);
   const { currentProject } = useProjectStore();
   const { addEntity } = useGraphStore();
-  const isViewer = useIsViewer();
-  const resolvedTheme = useThemeStore((state) => state.resolvedTheme);
+  const resolvedTheme = APP_THEME;
   const isLocationMode = adding === EntityType.Location;
   const valuePlaceholder = adding
     ? isLocationMode
@@ -180,7 +177,7 @@ export function EntityPalette() {
         </div>
       </div>
 
-      {!isViewer && adding && (
+      {adding && (
         <div className="p-3 border-b border-border bg-surface">
           <p className="text-xs text-text-muted mb-1.5">Add {adding}</p>
           <input
@@ -264,8 +261,8 @@ export function EntityPalette() {
               return (
                 <div key={meta.type} className="group flex items-center">
                   <button
-                    onClick={isViewer ? undefined : () => setAdding(meta.type)}
-                    className={`flex-1 min-w-0 flex items-center gap-2 px-2 py-1.5 rounded text-sm text-text transition-colors ${isViewer ? "cursor-default" : "hover:bg-surface-hover"}`}
+                    onClick={() => setAdding(meta.type)}
+                    className={`flex-1 min-w-0 flex items-center gap-2 px-2 py-1.5 rounded text-sm text-text transition-colors hover:bg-surface-hover`}
                   >
                     {isCustomSvg ? (
                       <img

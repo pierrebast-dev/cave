@@ -19,6 +19,7 @@ from ogi.agent.models import (
     UsageInfo,
 )
 from ogi.agent.llm_provider import (
+    SUPPORTED_PROVIDERS,
     list_provider_models,
     normalize_provider,
     provider_service_name,
@@ -34,21 +35,22 @@ from ogi.agent.settings_models import (
 from ogi.agent.settings_store import AgentSettingsStore
 from ogi.agent.orchestrator import build_agent_event, publish_agent_event
 from ogi.agent.store import AgentRunStore, AgentStepStore
-from ogi.api.auth import get_current_user, require_project_editor, require_project_viewer
 from ogi.api.dependencies import (
+    require_project,
     get_agent_project_memory_store,
     get_agent_run_store,
     get_agent_settings_store,
     get_agent_step_store,
     get_audit_log_store,
     get_api_key_store,
-    get_redis,
 )
 from ogi.agent.project_memory_store import AgentProjectMemoryStore
 from ogi.config import settings
-from ogi.models import AuditLogCreate, UserProfile
+from ogi.models import AuditLogCreate
 from ogi.store.api_key_store import ApiKeyStore
 from ogi.store.audit_log_store import AuditLogStore
+from ogi.local_user import LOCAL_USER_ID
+from ogi.models.project import Project
 
 router = APIRouter(prefix="/projects/{project_id}/agent", tags=["agent"])
 
@@ -57,6 +59,7 @@ LLM_PROVIDER_SERVICE_MAP = {
     "gemini": "gemini",
     "anthropic": "anthropic",
     "claude": "anthropic",
+    "ollama": "",
 }
 
 
@@ -136,8 +139,7 @@ async def _load_step_or_404(run_id: UUID, step_id: UUID, store: AgentStepStore) 
 async def start_agent_run(
     project_id: UUID,
     data: StartAgentRunRequest,
-    current_user: UserProfile = Depends(get_current_user),
-    _role: str = Depends(require_project_editor),
+    _project: Project = Depends(require_project),
     run_store: AgentRunStore = Depends(get_agent_run_store),
     step_store: AgentStepStore = Depends(get_agent_step_store),
     settings_store: AgentSettingsStore = Depends(get_agent_settings_store),
@@ -152,7 +154,7 @@ async def start_agent_run(
     if active is not None:
         raise HTTPException(status_code=409, detail="An active AI investigation already exists for this project")
 
-    saved_settings = await settings_store.get_for_user(current_user.id)
+    saved_settings = await settings_store.get_for_user(LOCAL_USER_ID)
     provider = normalize_provider(
         data.provider
         or (saved_settings.provider if saved_settings else None)
@@ -170,7 +172,7 @@ async def start_agent_run(
 
     run = AgentRun(
         project_id=project_id,
-        user_id=current_user.id,
+        user_id=LOCAL_USER_ID,
         status=AgentRunStatus.PENDING,
         scope=ScopeConfig(mode=data.scope.mode, entity_ids=data.scope.entity_ids).model_dump(mode="json"),
         prompt=data.prompt.strip(),
@@ -193,7 +195,7 @@ async def start_agent_run(
     )
     await audit_store.create(
         project_id,
-        current_user.id,
+        LOCAL_USER_ID,
         AuditLogCreate(
             action="agent.run_started",
             resource_type="agent_run",
@@ -206,7 +208,6 @@ async def start_agent_run(
         ),
     )
     publish_agent_event(
-        get_redis(),
         build_agent_event(
             event_type="agent_run_started",
             run=created,
@@ -217,72 +218,70 @@ async def start_agent_run(
 
 @router.get("/settings", response_model=AgentSettingsRead)
 async def get_agent_settings(
-    current_user: UserProfile = Depends(get_current_user),
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
     settings_store: AgentSettingsStore = Depends(get_agent_settings_store),
     api_key_store: ApiKeyStore = Depends(get_api_key_store),
 ) -> AgentSettingsRead:
     return await _build_agent_settings_response(
         store=settings_store,
         api_key_store=api_key_store,
-        user_id=current_user.id,
+        user_id=LOCAL_USER_ID,
     )
 
 
 @router.put("/settings", response_model=AgentSettingsRead)
 async def save_agent_settings(
     data: AgentSettingsUpdate,
-    current_user: UserProfile = Depends(get_current_user),
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
     settings_store: AgentSettingsStore = Depends(get_agent_settings_store),
     api_key_store: ApiKeyStore = Depends(get_api_key_store),
 ) -> AgentSettingsRead:
     provider = normalize_provider(data.provider)
     model = data.model.strip()
-    if provider not in {"openai", "gemini", "anthropic"}:
+    if provider not in SUPPORTED_PROVIDERS:
         raise HTTPException(status_code=400, detail="Unsupported AI Investigator provider")
     if not model:
         raise HTTPException(status_code=400, detail="Model is required")
-    await settings_store.save_for_user(current_user.id, provider, model)
+    await settings_store.save_for_user(LOCAL_USER_ID, provider, model)
     return await _build_agent_settings_response(
         store=settings_store,
         api_key_store=api_key_store,
-        user_id=current_user.id,
+        user_id=LOCAL_USER_ID,
     )
 
 
 @router.get("/settings/models", response_model=AgentModelCatalog)
 async def get_agent_provider_models(
     provider: str,
-    current_user: UserProfile = Depends(get_current_user),
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
     api_key_store: ApiKeyStore = Depends(get_api_key_store),
 ):
     normalized = normalize_provider(provider)
-    if normalized not in {"openai", "gemini", "anthropic"}:
+    if normalized not in SUPPORTED_PROVIDERS:
         raise HTTPException(status_code=400, detail="Unsupported AI Investigator provider")
-    api_key = await api_key_store.get_key(current_user.id, provider_service_name(normalized))
+    service_name = provider_service_name(normalized)
+    api_key = await api_key_store.get_key(LOCAL_USER_ID, service_name) if service_name else None
     return await list_provider_models(normalized, api_key)
 
 
 @router.post("/settings/test", response_model=AgentSettingsTestResult)
 async def test_agent_settings(
     data: AgentSettingsTestRequest,
-    current_user: UserProfile = Depends(get_current_user),
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
     api_key_store: ApiKeyStore = Depends(get_api_key_store),
 ):
     provider = normalize_provider(data.provider)
-    if provider not in {"openai", "gemini", "anthropic"}:
+    if provider not in SUPPORTED_PROVIDERS:
         raise HTTPException(status_code=400, detail="Unsupported AI Investigator provider")
-    api_key = await api_key_store.get_key(current_user.id, provider_service_name(provider))
+    service_name = provider_service_name(provider)
+    api_key = await api_key_store.get_key(LOCAL_USER_ID, service_name) if service_name else None
     return await test_provider_settings(provider, data.model, api_key)
 
 
 @router.get("/memory", response_model=AgentProjectMemoryRead)
 async def get_agent_project_memory(
     project_id: UUID,
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
     memory_store: AgentProjectMemoryStore = Depends(get_agent_project_memory_store),
 ) -> AgentProjectMemoryRead:
     return await memory_store.build_read_model(project_id)
@@ -291,15 +290,14 @@ async def get_agent_project_memory(
 @router.delete("/memory", status_code=204)
 async def reset_agent_project_memory(
     project_id: UUID,
-    current_user: UserProfile = Depends(get_current_user),
-    _role: str = Depends(require_project_editor),
+    _project: Project = Depends(require_project),
     memory_store: AgentProjectMemoryStore = Depends(get_agent_project_memory_store),
     audit_store: AuditLogStore = Depends(get_audit_log_store),
 ) -> None:
     await memory_store.reset_for_project(project_id)
     await audit_store.create(
         project_id,
-        current_user.id,
+        LOCAL_USER_ID,
         AuditLogCreate(
             action="agent.project_memory_reset",
             resource_type="agent_project_memory",
@@ -314,7 +312,7 @@ async def list_agent_runs(
     project_id: UUID,
     statuses: str | None = Query(default=None, description="Comma-separated run statuses"),
     limit: int = Query(200, ge=1, le=1000),
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
     run_store: AgentRunStore = Depends(get_agent_run_store),
 ) -> list[AgentRun]:
     parsed_statuses: list[AgentRunStatus] | None = None
@@ -335,7 +333,7 @@ async def list_agent_runs(
 async def get_agent_run(
     project_id: UUID,
     run_id: UUID,
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
     run_store: AgentRunStore = Depends(get_agent_run_store),
 ) -> AgentRun:
     return await _load_run_or_404(project_id, run_id, run_store)
@@ -345,7 +343,7 @@ async def get_agent_run(
 async def list_agent_steps(
     project_id: UUID,
     run_id: UUID,
-    _role: str = Depends(require_project_viewer),
+    _project: Project = Depends(require_project),
     run_store: AgentRunStore = Depends(get_agent_run_store),
     step_store: AgentStepStore = Depends(get_agent_step_store),
 ) -> list[AgentStep]:
@@ -357,8 +355,7 @@ async def list_agent_steps(
 async def cancel_agent_run(
     project_id: UUID,
     run_id: UUID,
-    current_user: UserProfile = Depends(get_current_user),
-    _role: str = Depends(require_project_editor),
+    _project: Project = Depends(require_project),
     run_store: AgentRunStore = Depends(get_agent_run_store),
     audit_store: AuditLogStore = Depends(get_audit_log_store),
 ) -> AgentRun:
@@ -371,7 +368,7 @@ async def cancel_agent_run(
     updated = await run_store.save(run)
     await audit_store.create(
         project_id,
-        current_user.id,
+        LOCAL_USER_ID,
         AuditLogCreate(
             action="agent.run_cancelled",
             resource_type="agent_run",
@@ -380,7 +377,6 @@ async def cancel_agent_run(
         ),
     )
     publish_agent_event(
-        get_redis(),
         build_agent_event(
             event_type="agent_run_cancelled",
             run=updated,
@@ -393,8 +389,7 @@ async def cancel_agent_run(
 async def retry_agent_run(
     project_id: UUID,
     run_id: UUID,
-    current_user: UserProfile = Depends(get_current_user),
-    _role: str = Depends(require_project_editor),
+    _project: Project = Depends(require_project),
     run_store: AgentRunStore = Depends(get_agent_run_store),
     step_store: AgentStepStore = Depends(get_agent_step_store),
     audit_store: AuditLogStore = Depends(get_audit_log_store),
@@ -418,7 +413,7 @@ async def retry_agent_run(
 
     new_run = AgentRun(
         project_id=project_id,
-        user_id=current_user.id,
+        user_id=LOCAL_USER_ID,
         status=AgentRunStatus.PENDING,
         scope=source_run.scope,
         prompt=source_run.prompt,
@@ -450,7 +445,7 @@ async def retry_agent_run(
     )
     await audit_store.create(
         project_id,
-        current_user.id,
+        LOCAL_USER_ID,
         AuditLogCreate(
             action="agent.run_retried",
             resource_type="agent_run",
@@ -464,7 +459,6 @@ async def retry_agent_run(
         ),
     )
     publish_agent_event(
-        get_redis(),
         build_agent_event(
             event_type="agent_run_started",
             run=created,
@@ -479,8 +473,7 @@ async def approve_agent_step(
     run_id: UUID,
     step_id: UUID,
     _data: StepApprovalRequest,
-    current_user: UserProfile = Depends(get_current_user),
-    _role: str = Depends(require_project_editor),
+    _project: Project = Depends(require_project),
     run_store: AgentRunStore = Depends(get_agent_run_store),
     step_store: AgentStepStore = Depends(get_agent_step_store),
     audit_store: AuditLogStore = Depends(get_audit_log_store),
@@ -503,7 +496,7 @@ async def approve_agent_step(
         await run_store.save(run)
     await audit_store.create(
         project_id,
-        current_user.id,
+        LOCAL_USER_ID,
         AuditLogCreate(
             action="agent.approval_granted",
             resource_type="agent_step",
@@ -512,7 +505,6 @@ async def approve_agent_step(
         ),
     )
     publish_agent_event(
-        get_redis(),
         build_agent_event(
             event_type="agent_approval_resolved",
             run=run,
@@ -528,8 +520,7 @@ async def reject_agent_step(
     run_id: UUID,
     step_id: UUID,
     _data: StepApprovalRequest,
-    current_user: UserProfile = Depends(get_current_user),
-    _role: str = Depends(require_project_editor),
+    _project: Project = Depends(require_project),
     run_store: AgentRunStore = Depends(get_agent_run_store),
     step_store: AgentStepStore = Depends(get_agent_step_store),
     audit_store: AuditLogStore = Depends(get_audit_log_store),
@@ -552,7 +543,7 @@ async def reject_agent_step(
         await run_store.save(run)
     await audit_store.create(
         project_id,
-        current_user.id,
+        LOCAL_USER_ID,
         AuditLogCreate(
             action="agent.approval_rejected",
             resource_type="agent_step",
@@ -561,7 +552,6 @@ async def reject_agent_step(
         ),
     )
     publish_agent_event(
-        get_redis(),
         build_agent_event(
             event_type="agent_approval_resolved",
             run=run,

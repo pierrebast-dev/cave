@@ -3,21 +3,9 @@ import forceAtlas2 from "graphology-layout-forceatlas2";
 import { circular } from "graphology-layout";
 import type { Entity } from "../types/entity";
 
-export type GraphLayoutPreset =
-  | "force"
-  | "cose"
-  | "fcose"
-  | "kamada-kawai"
-  | "sugiyama"
-  | "circular"
-  | "grid"
-  | "spiral"
-  | "concentric"
-  | "components"
-  | "type-columns"
-  | "type-rings"
-  | "degree-lines"
-  | "timeline";
+export type GraphLayoutPreset = "force" | "fcose" | "sugiyama" | "circular" | "grid";
+
+export const DEFAULT_GRAPH_LAYOUT: GraphLayoutPreset = "force";
 
 export interface GraphLayoutOption {
   id: GraphLayoutPreset;
@@ -32,19 +20,10 @@ const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 
 export const GRAPH_LAYOUT_OPTIONS: GraphLayoutOption[] = [
   { id: "force", label: "Force-directed", description: "Balanced default for mixed investigation graphs." },
-  { id: "cose", label: "CoSE", description: "Compound spring style layout with clearer component separation." },
   { id: "fcose", label: "fCoSE", description: "Faster, more compact spring layout for investigation graphs." },
-  { id: "kamada-kawai", label: "Kamada-Kawai", description: "Classic spring-embedder that emphasizes graph distances." },
-  { id: "sugiyama", label: "Sugiyama", description: "Layered hierarchical layout for directional relationship flows." },
+  { id: "sugiyama", label: "Hierarchical", description: "Layered (Sugiyama) layout for directional relationship flows." },
   { id: "circular", label: "Circular", description: "Single ring, useful for quick overview." },
   { id: "grid", label: "Grid", description: "Even spacing for dense messy graphs." },
-  { id: "spiral", label: "Spiral", description: "Unwinds nodes outward in a readable sweep." },
-  { id: "concentric", label: "Concentric", description: "Places high-degree nodes near the center." },
-  { id: "components", label: "Connected Components", description: "Separates disconnected subgraphs into clusters." },
-  { id: "type-columns", label: "By Entity Type", description: "Groups nodes into vertical lanes by type." },
-  { id: "type-rings", label: "Type Rings", description: "Places entity types on their own circular bands." },
-  { id: "degree-lines", label: "By Connectivity", description: "Sorts nodes into rows by degree." },
-  { id: "timeline", label: "By Created Time", description: "Orders nodes from older to newer when timestamps exist." },
 ];
 
 interface LayoutContext {
@@ -145,41 +124,6 @@ function applyGrid({ graph, entities }: LayoutContext): void {
   });
 }
 
-function applySpiral({ graph, entities }: LayoutContext): void {
-  const nodes = sortedNodes(graph, entities);
-  const radiusStep = 22;
-  const angleStep = 0.55;
-
-  nodes.forEach((node, index) => {
-    const radius = 60 + index * radiusStep;
-    const angle = index * angleStep;
-    setNodePosition(graph, node, Math.cos(angle) * radius, Math.sin(angle) * radius);
-  });
-}
-
-function applyConcentric({ graph, entities }: LayoutContext): void {
-  const nodes = sortedNodes(graph, entities);
-  const degrees = nodeDegreeMap(graph);
-  const maxDegree = Math.max(1, ...nodes.map((node) => degrees.get(node) ?? 0));
-
-  const buckets = new Map<number, string[]>();
-  for (const node of nodes) {
-    const degree = degrees.get(node) ?? 0;
-    const bucket = Math.min(4, Math.floor(((maxDegree - degree) / maxDegree) * 4));
-    const list = buckets.get(bucket) ?? [];
-    list.push(node);
-    buckets.set(bucket, list);
-  }
-
-  for (const [bucket, bucketNodes] of [...buckets.entries()].sort((a, b) => a[0] - b[0])) {
-    const radius = 90 + bucket * 140;
-    bucketNodes.forEach((node, index) => {
-      const angle = (index / Math.max(1, bucketNodes.length)) * TAU;
-      setNodePosition(graph, node, Math.cos(angle) * radius, Math.sin(angle) * radius);
-    });
-  }
-}
-
 function connectedComponents(graph: Graph): string[][] {
   const visited = new Set<string>();
   const components: string[][] = [];
@@ -207,7 +151,7 @@ function connectedComponents(graph: Graph): string[][] {
   return components.sort((a, b) => b.length - a.length);
 }
 
-function applyComponents({ graph, entities }: LayoutContext): void {
+function seedComponentClusters({ graph, entities }: LayoutContext): void {
   const components = connectedComponents(graph);
   const clusterGapX = 420;
   const clusterGapY = 340;
@@ -239,69 +183,6 @@ function groupNodesByKey(nodes: string[], keyFor: (node: string) => string): [st
   return [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]));
 }
 
-function applyTypeColumns({ graph, entities }: LayoutContext): void {
-  const nodes = sortedNodes(graph, entities);
-  const groups = groupNodesByKey(nodes, (node) => entities.get(node)?.type ?? "Unknown");
-  const columnGap = 260;
-  const rowGap = 115;
-
-  groups.forEach(([, groupNodes], groupIndex) => {
-    const x = groupIndex * columnGap;
-    groupNodes.forEach((node, rowIndex) => {
-      setNodePosition(graph, node, x, rowIndex * rowGap);
-    });
-  });
-}
-
-function applyTypeRings({ graph, entities }: LayoutContext): void {
-  const nodes = sortedNodes(graph, entities);
-  const groups = groupNodesByKey(nodes, (node) => entities.get(node)?.type ?? "Unknown");
-
-  groups.forEach(([, groupNodes], ringIndex) => {
-    const radius = 120 + ringIndex * 120;
-    groupNodes.forEach((node, index) => {
-      const angle = (index / Math.max(1, groupNodes.length)) * TAU;
-      setNodePosition(graph, node, Math.cos(angle) * radius, Math.sin(angle) * radius);
-    });
-  });
-}
-
-function applyDegreeLines({ graph, entities }: LayoutContext): void {
-  const nodes = sortedNodes(graph, entities);
-  const degrees = nodeDegreeMap(graph);
-  const groups = groupNodesByKey(nodes, (node) => String(degrees.get(node) ?? 0));
-  const rowGap = 130;
-  const colGap = 170;
-
-  groups
-    .sort((a, b) => Number(b[0]) - Number(a[0]))
-    .forEach(([, groupNodes], rowIndex) => {
-      groupNodes.forEach((node, colIndex) => {
-        setNodePosition(graph, node, colIndex * colGap, rowIndex * rowGap);
-      });
-    });
-}
-
-function applyTimeline({ graph, entities }: LayoutContext): void {
-  const nodes = sortedNodes(graph, entities).sort((a, b) => {
-    const da = Date.parse(entities.get(a)?.created_at ?? "") || 0;
-    const db = Date.parse(entities.get(b)?.created_at ?? "") || 0;
-    return da - db;
-  });
-
-  const colGap = 170;
-  const laneGap = 120;
-  const groups = groupNodesByKey(nodes, (node) => entities.get(node)?.type ?? "Unknown");
-  const laneByNode = new Map<string, number>();
-  groups.forEach(([, groupNodes], laneIndex) => {
-    groupNodes.forEach((node) => laneByNode.set(node, laneIndex));
-  });
-
-  nodes.forEach((node, index) => {
-    setNodePosition(graph, node, index * colGap, (laneByNode.get(node) ?? 0) * laneGap);
-  });
-}
-
 function shortestPathMap(graph: Graph, start: string): Map<string, number> {
   const distances = new Map<string, number>([[start, 0]]);
   const queue = [start];
@@ -318,96 +199,22 @@ function shortestPathMap(graph: Graph, start: string): Map<string, number> {
   return distances;
 }
 
-function getCurrentPosition(graph: Graph, node: string) {
-  const attrs = graph.getNodeAttributes(node) as { x?: number; y?: number };
-  return {
-    x: Number(attrs.x) || 0,
-    y: Number(attrs.y) || 0,
-  };
-}
-
-function applyKamadaKawai(graph: Graph, entities: Map<string, Entity>): void {
-  const nodes = sortedNodes(graph, entities);
-  if (nodes.length < 2) return;
-
-  applyConcentric({ graph, entities });
-
-  if (nodes.length > 140) {
-    applyForceDirectedLayout(graph, entities);
-    return;
-  }
-
-  const distances = new Map<string, Map<string, number>>();
-  let maxDistance = 1;
-  for (const node of nodes) {
-    const dist = shortestPathMap(graph, node);
-    distances.set(node, dist);
-    for (const value of dist.values()) {
-      if (value > maxDistance) maxDistance = value;
-    }
-  }
-
-  const area = Math.max(400, nodes.length * 35);
-  const idealLength = area / maxDistance;
-  const iterations = Math.min(120, 20 + nodes.length * 2);
-
-  for (let iteration = 0; iteration < iterations; iteration += 1) {
-    const positions = new Map(nodes.map((node) => [node, getCurrentPosition(graph, node)]));
-    const displacements = new Map<string, { x: number; y: number }>(
-      nodes.map((node) => [node, { x: 0, y: 0 }]),
-    );
-
-    for (let i = 0; i < nodes.length; i += 1) {
-      const a = nodes[i];
-      const posA = positions.get(a)!;
-      const distA = distances.get(a)!;
-      for (let j = i + 1; j < nodes.length; j += 1) {
-        const b = nodes[j];
-        const posB = positions.get(b)!;
-        const graphDistance = distA.get(b) ?? maxDistance + 1;
-        const preferred = idealLength * graphDistance;
-        const dx = posB.x - posA.x;
-        const dy = posB.y - posA.y;
-        const euclidean = Math.max(0.01, Math.hypot(dx, dy));
-        const delta = euclidean - preferred;
-        const stiffness = 1 / (graphDistance * graphDistance);
-        const force = stiffness * delta * 0.015;
-        const fx = (dx / euclidean) * force;
-        const fy = (dy / euclidean) * force;
-
-        const dispA = displacements.get(a)!;
-        const dispB = displacements.get(b)!;
-        dispA.x += fx;
-        dispA.y += fy;
-        dispB.x -= fx;
-        dispB.y -= fy;
-      }
-    }
-
-    for (const node of nodes) {
-      const pos = positions.get(node)!;
-      const disp = displacements.get(node)!;
-      setNodePosition(graph, node, pos.x + disp.x, pos.y + disp.y);
-    }
-  }
-}
-
-function applyCoseLike(graph: Graph, entities: Map<string, Entity>, compact: boolean): void {
+function applyFcose(graph: Graph, entities: Map<string, Entity>): void {
   seedForcePositions(graph, entities);
-  applyComponents({ graph, entities });
+  seedComponentClusters({ graph, entities });
   applyDegreeSizing(graph, entities);
 
   forceAtlas2.assign(graph, {
-    iterations: compact ? 260 : 420,
+    iterations: 260,
     settings: {
       adjustSizes: true,
-      gravity: compact ? 1.4 : 0.9,
-      strongGravityMode: compact,
-      slowDown: compact ? 5 : 7,
-      scalingRatio: compact ? 7 : 10,
+      gravity: 1.4,
+      strongGravityMode: true,
+      slowDown: 5,
+      scalingRatio: 7,
       barnesHutOptimize: graph.order > 50,
       outboundAttractionDistribution: false,
-      linLogMode: compact,
+      linLogMode: true,
     },
   });
 }
@@ -520,17 +327,8 @@ export function applyGraphLayout(
 
   const ctx = { graph, entities };
   switch (preset) {
-    case "force":
-      applyForceDirectedLayout(graph, entities);
-      break;
-    case "cose":
-      applyCoseLike(graph, entities, false);
-      break;
     case "fcose":
-      applyCoseLike(graph, entities, true);
-      break;
-    case "kamada-kawai":
-      applyKamadaKawai(graph, entities);
+      applyFcose(graph, entities);
       break;
     case "sugiyama":
       applySugiyama(ctx);
@@ -541,28 +339,9 @@ export function applyGraphLayout(
     case "grid":
       applyGrid(ctx);
       break;
-    case "spiral":
-      applySpiral(ctx);
-      break;
-    case "concentric":
-      applyConcentric(ctx);
-      break;
-    case "components":
-      applyComponents(ctx);
-      break;
-    case "type-columns":
-      applyTypeColumns(ctx);
-      break;
-    case "type-rings":
-      applyTypeRings(ctx);
-      break;
-    case "degree-lines":
-      applyDegreeLines(ctx);
-      break;
-    case "timeline":
-      applyTimeline(ctx);
-      break;
+    case "force":
     default:
+      applyForceDirectedLayout(graph, entities);
       break;
   }
 

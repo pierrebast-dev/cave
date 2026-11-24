@@ -10,8 +10,6 @@ import { api } from "../api/client";
 import { TransformResults } from "./TransformResults";
 import { TransformSettingsDialog } from "./TransformSettingsDialog";
 import { TransformInfoDialog } from "./TransformInfoDialog";
-import { buildRunRiskWarning, isUnverifiedTier } from "../lib/pluginRisk";
-import { openBillingCooldownDialog } from "../lib/billingCooldownDialog";
 
 function hasVisibleSettings(transform: TransformInfo): boolean {
   return transform.settings.some(
@@ -39,16 +37,10 @@ export function TransformPanel() {
 
   const handleRun = async (name: string) => {
     if (!entity || !currentProject) return;
-    const transform = transforms.find((item) => item.name === name);
-    const warning = transform ? buildRunRiskWarning(transform) : null;
-    if (warning && !window.confirm(warning)) {
-      return;
-    }
     try {
       const run = await api.transforms.run(name, entity.id, currentProject.id);
       submitJob(run);
     } catch (e) {
-      if (openBillingCooldownDialog(e)) return;
       const msg = e instanceof Error ? e.message : String(e);
       toast.error(`Transform failed: ${msg}`);
     }
@@ -135,16 +127,6 @@ export function TransformPanel() {
                       {t.api_key_services.length > 0 && (
                         <p className="text-[10px] text-warning">
                           Requires API key: {t.api_key_services.join(", ")}
-                        </p>
-                      )}
-                      {t.plugin_name && (
-                        <p className="text-[10px] text-text-muted">
-                          Plugin: {t.plugin_name} ({t.plugin_verification_tier ?? "community"})
-                        </p>
-                      )}
-                      {t.plugin_name && isUnverifiedTier(t.plugin_verification_tier) && t.api_key_services.length > 0 && (
-                        <p className="text-[10px] text-amber-300">
-                          Unverified plugin will access your API keys at runtime
                         </p>
                       )}
                     </div>

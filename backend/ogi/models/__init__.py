@@ -9,7 +9,7 @@ from .entity import (
     ENTITY_TYPE_META,
 )
 from .edge import Edge, EdgeCreate, EdgeUpdate
-from .project import Project, ProjectCreate, ProjectUpdate, ProjectBookmark, ProjectDiscoverRead, ProjectWithRole
+from .project import Project, ProjectCreate, ProjectUpdate
 from .transform import (
     TransformDocumentation,
     TransformResult,
@@ -19,24 +19,9 @@ from .transform import (
     TransformJobMessage,
 )
 from .graph import Graph
-from .auth import UserProfile, ProjectMember, ProjectMemberCreate, ProjectMemberUpdate
-from .plugin import PluginInfo
+from .auth import UserProfile
 from .api_key import ApiKey
-from .user_plugin_preference import UserPluginPreference
 from .transform_settings import GlobalTransformSetting, UserTransformSetting
-from .billing import CloudSubscription, CloudTransformUsage
-from .telemetry import (
-    TelemetryDailyMetric,
-    TelemetryIngestPayload,
-    TelemetryInstallation,
-    TelemetryInstalledTransform,
-    TelemetryInstanceSummary,
-    TelemetryLocalState,
-    TelemetryMetricsSnapshot,
-    TelemetryOverviewResponse,
-    TelemetryTransformSnapshot,
-    TelemetryVersionCount,
-)
 from .eventing import (
     AuditLog,
     AuditLogCreate,
@@ -51,8 +36,6 @@ from .eventing import (
     MapRoutesResponse,
     ProjectEvent,
     ProjectEventsResponse,
-    SystemAuditLog,
-    SystemAuditLogCreate,
     TimelineBucket,
     TimelineResponse,
     TemporalGeoConventions,
@@ -87,31 +70,15 @@ __all__ = [
     "Entity", "EntityCreate", "EntityUpdate", "EntityType", "ENTITY_TYPE_META",
     "EntityTypeDocumentation", "EntityTypeTransformRef", "ENTITY_TYPE_DOCS",
     "Edge", "EdgeCreate", "EdgeUpdate",
-    "Project", "ProjectCreate", "ProjectUpdate", "ProjectBookmark", "ProjectDiscoverRead", "ProjectWithRole",
+    "Project", "ProjectCreate", "ProjectUpdate",
     "TransformDocumentation", "TransformResult", "TransformRun", "TransformInfo", "TransformStatus", "TransformJobMessage",
     "Graph",
-    "UserProfile", "ProjectMember", "ProjectMemberCreate", "ProjectMemberUpdate",
-    "PluginInfo",
+    "UserProfile",
     "ApiKey",
-    "UserPluginPreference",
     "GlobalTransformSetting",
     "UserTransformSetting",
-    "CloudSubscription",
-    "CloudTransformUsage",
-    "TelemetryDailyMetric",
-    "TelemetryIngestPayload",
-    "TelemetryInstallation",
-    "TelemetryInstalledTransform",
-    "TelemetryInstanceSummary",
-    "TelemetryLocalState",
-    "TelemetryMetricsSnapshot",
-    "TelemetryOverviewResponse",
-    "TelemetryTransformSnapshot",
-    "TelemetryVersionCount",
     "AuditLog",
     "AuditLogCreate",
-    "SystemAuditLog",
-    "SystemAuditLogCreate",
     "GeocodeCache",
     "LocationSuggestResponse",
     "LocationSuggestion",

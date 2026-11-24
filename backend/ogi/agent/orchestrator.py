@@ -8,7 +8,6 @@ from datetime import datetime, timezone
 from typing import Awaitable, Callable
 from uuid import UUID
 
-from redis import Redis
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -41,13 +40,17 @@ def _enum_value(value: object) -> str:
     return value.value if hasattr(value, "value") else str(value)
 
 
-def publish_agent_event(redis_conn: Redis | None, message: AgentEventMessage) -> None:  # type: ignore[type-arg]
-    if redis_conn is None:
-        return
-    redis_conn.publish(
-        f"ogi:transform_events:{message.project_id}",
-        message.model_dump_json(),
-    )
+EventPublisher = Callable[[UUID, str], None]
+
+
+def publish_agent_event(
+    message: AgentEventMessage,
+    publisher: EventPublisher | None = None,
+) -> None:
+    """Publish an agent event on the in-process bus (same channel as transform events)."""
+    if publisher is None:
+        from ogi.events import publish as publisher
+    publisher(message.project_id, message.model_dump_json())
 
 
 def build_agent_event(
@@ -105,7 +108,7 @@ class AgentOrchestrator:
         llm_provider_factory: Callable[[AsyncSession, AgentRun], Awaitable[LLMProvider]],
         tool_registry: ToolRegistry,
         context_builder: AgentContextBuilder,
-        redis_conn: Redis | None = None,  # type: ignore[type-arg]
+        event_publisher: EventPublisher | None = None,
         claim_timeout_seconds: int | None = None,
     ) -> None:
         self._session_factory = session_factory
@@ -113,7 +116,7 @@ class AgentOrchestrator:
         self._llm_provider_factory = llm_provider_factory
         self._tool_registry = tool_registry
         self._context_builder = context_builder
-        self._redis_conn = redis_conn
+        self._event_publisher = event_publisher
         self._claim_timeout_seconds = claim_timeout_seconds or settings.agent_claim_timeout_sec
 
     @staticmethod
@@ -436,8 +439,8 @@ class AgentOrchestrator:
         await step_store.create(result_step)
         await self._sync_project_memory(session, run)
         publish_agent_event(
-            self._redis_conn,
-            build_agent_event(event_type="agent_tool_result", run=run, step=result_step, summary=message),
+            publisher=self._event_publisher,
+            message=build_agent_event(event_type="agent_tool_result", run=run, step=result_step, summary=message),
         )
 
         next_think = AgentStep(
@@ -555,8 +558,8 @@ class AgentOrchestrator:
                 await session.refresh(run)
                 await session.refresh(step)
                 publish_agent_event(
-                    self._redis_conn,
-                    build_agent_event(event_type="agent_approval_resolved", run=run, step=step),
+                    publisher=self._event_publisher,
+                    message=build_agent_event(event_type="agent_approval_resolved", run=run, step=step),
                 )
                 return
 
@@ -567,8 +570,8 @@ class AgentOrchestrator:
                 await session.commit()
                 await session.refresh(run)
                 publish_agent_event(
-                    self._redis_conn,
-                    build_agent_event(event_type="agent_approval_resolved", run=run, step=step),
+                    publisher=self._event_publisher,
+                    message=build_agent_event(event_type="agent_approval_resolved", run=run, step=step),
                 )
                 return
 
@@ -588,8 +591,8 @@ class AgentOrchestrator:
                 await session.refresh(run)
                 await session.refresh(step)
                 publish_agent_event(
-                    self._redis_conn,
-                    build_agent_event(event_type="agent_approval_requested", run=run, step=step),
+                    publisher=self._event_publisher,
+                    message=build_agent_event(event_type="agent_approval_requested", run=run, step=step),
                 )
                 return
 
@@ -607,8 +610,8 @@ class AgentOrchestrator:
             await session.refresh(step)
             await self._sync_project_memory(session, run)
             publish_agent_event(
-                self._redis_conn,
-                build_agent_event(
+                publisher=self._event_publisher,
+                message=build_agent_event(
                     event_type="agent_run_completed",
                     run=run,
                     step=step,
@@ -639,8 +642,8 @@ class AgentOrchestrator:
         event_type = self._event_type_for_step(run, step)
         if event_type is not None:
             publish_agent_event(
-                self._redis_conn,
-                build_agent_event(event_type=event_type, run=run, step=step),
+                publisher=self._event_publisher,
+                message=build_agent_event(event_type=event_type, run=run, step=step),
             )
 
         await run_store.save(run)
@@ -665,8 +668,8 @@ class AgentOrchestrator:
         await session.refresh(step)
         await self._sync_project_memory(session, run)
         publish_agent_event(
-            self._redis_conn,
-            build_agent_event(
+            publisher=self._event_publisher,
+            message=build_agent_event(
                 event_type="agent_run_failed",
                 run=run,
                 step=step,
@@ -727,8 +730,8 @@ class AgentOrchestrator:
         await session.refresh(step)
         await session.refresh(run)
         publish_agent_event(
-            self._redis_conn,
-            build_agent_event(event_type="agent_thinking", run=run, step=step, summary=decision.reasoning),
+            publisher=self._event_publisher,
+            message=build_agent_event(event_type="agent_thinking", run=run, step=step, summary=decision.reasoning),
         )
 
         next_step_number = await step_store.next_step_number(run.id)
@@ -841,8 +844,8 @@ class AgentOrchestrator:
                 await session.commit()
                 await session.refresh(run)
                 publish_agent_event(
-                    self._redis_conn,
-                    build_agent_event(event_type="agent_approval_resolved", run=run, step=step),
+                    publisher=self._event_publisher,
+                    message=build_agent_event(event_type="agent_approval_resolved", run=run, step=step),
                 )
                 return
             elif step.status == AgentStepStatus.RUNNING:
@@ -866,8 +869,8 @@ class AgentOrchestrator:
                 await session.refresh(run)
                 await session.refresh(step)
                 publish_agent_event(
-                    self._redis_conn,
-                    build_agent_event(event_type="agent_approval_requested", run=run, step=step),
+                    publisher=self._event_publisher,
+                    message=build_agent_event(event_type="agent_approval_requested", run=run, step=step),
                 )
                 return
 
@@ -901,8 +904,8 @@ class AgentOrchestrator:
         await session.refresh(step)
         await session.refresh(run)
         publish_agent_event(
-            self._redis_conn,
-            build_agent_event(event_type="agent_tool_called", run=run, step=step),
+            publisher=self._event_publisher,
+            message=build_agent_event(event_type="agent_tool_called", run=run, step=step),
         )
 
         result_step = AgentStep(
@@ -918,8 +921,8 @@ class AgentOrchestrator:
         await step_store.create(result_step)
         await self._sync_project_memory(session, run)
         publish_agent_event(
-            self._redis_conn,
-            build_agent_event(event_type="agent_tool_result", run=run, step=result_step, summary=result.summary),
+            publisher=self._event_publisher,
+            message=build_agent_event(event_type="agent_tool_result", run=run, step=result_step, summary=result.summary),
         )
 
         next_think = AgentStep(
