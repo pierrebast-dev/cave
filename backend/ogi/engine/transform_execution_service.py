@@ -16,6 +16,7 @@ from ogi.config import settings
 from ogi.events import publish as publish_event
 from ogi.models import AuditLogCreate, Entity, TransformJobMessage, TransformRun, TransformStatus
 from ogi.models.edge import EdgeCreate
+from ogi.models.provenance import Confidence
 from ogi.store.api_key_store import ApiKeyStore
 from ogi.store.audit_log_store import AuditLogStore
 from ogi.store.edge_store import EdgeStore
@@ -359,6 +360,13 @@ class TransformExecutionService:
                 timeout=settings.transform_timeout,
             )
 
+            # Provenance: transform output is "probable", sourced from the transform.
+            fetched_at = datetime.now(timezone.utc)
+            for new_entity in result.entities:
+                new_entity.confidence = Confidence.PROBABLE
+                new_entity.accessed_at = fetched_at
+                new_entity.source = prepared.transform_name
+
             id_map: dict[UUID, UUID] = {}
             for new_entity in result.entities:
                 saved = await entity_store.save(prepared.project_id, new_entity)
@@ -374,7 +382,9 @@ class TransformExecutionService:
                     weight=new_edge.weight,
                     properties=new_edge.properties,
                     bidirectional=new_edge.bidirectional,
-                    source_transform=new_edge.source_transform,
+                    source_transform=new_edge.source_transform or prepared.transform_name,
+                    confidence=Confidence.PROBABLE,
+                    accessed_at=fetched_at,
                 )
                 try:
                     await edge_store.create(prepared.project_id, edge_data)

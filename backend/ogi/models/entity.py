@@ -5,6 +5,12 @@ from uuid import UUID, uuid4
 
 from sqlmodel import Field, SQLModel, Column, JSON, DateTime
 
+from ogi.models.provenance import (
+    ProvenanceColumns,
+    ProvenanceCreate,
+    ProvenanceUpdate,
+)
+
 
 class EntityType(str, Enum):
     PERSON = "Person"
@@ -268,7 +274,7 @@ class EntityTypeDocumentation(SQLModel):
     produced_by: list[EntityTypeTransformRef] = Field(default_factory=list)
 
 
-class Entity(SQLModel, table=True):
+class Entity(ProvenanceColumns, table=True):
     __tablename__ = "entities"
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
@@ -292,7 +298,7 @@ class Entity(SQLModel, table=True):
                 self.icon = meta["icon"]
 
 
-class EntityCreate(SQLModel):
+class EntityCreate(ProvenanceCreate):
     type: EntityType
     value: str
     properties: dict[str, Any] = Field(default_factory=dict)
@@ -303,10 +309,12 @@ class EntityCreate(SQLModel):
     origin_source: str | None = None
 
 
-class EntityUpdate(SQLModel):
+class EntityUpdate(ProvenanceUpdate):
+    type: EntityType | None = None
     value: str | None = None
     properties: dict[str, Any] | None = None
     icon: str | None = None
     weight: int | None = None
     notes: str | None = None
     tags: list[str] | None = None
+    source: str | None = None

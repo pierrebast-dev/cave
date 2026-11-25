@@ -9,13 +9,16 @@ from defusedxml import ElementTree as ET
 from defusedxml.common import DefusedXmlException
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ogi.models import Entity, EntityType, EdgeCreate
 from ogi.api.dependencies import get_entity_store, get_edge_store, get_graph_engine, require_project
 from ogi.store.entity_store import EntityStore
 from ogi.store.edge_store import EdgeStore
 from ogi.models.project import Project
+from ogi.models.investigation import AGENT_DOC_FORMAT, BulkErrorDetail, BulkRequest
+from ogi.services.bulk import BulkService, BulkValidationError
 
 router = APIRouter(prefix="/projects/{project_id}/import", tags=["import"])
 
@@ -235,6 +238,39 @@ async def _import_entities_and_edges(
     return summary
 
 
+async def _import_agent_document(project_id: UUID, data: dict[str, Any], session: AsyncSession) -> ImportSummary:
+    """Route a canonical ``ogi-agent/v1`` document through the atomic bulk-upsert service."""
+    try:
+        request = BulkRequest.model_validate(data)
+    except ValidationError as exc:
+        raise BulkValidationError(
+            [
+                BulkErrorDetail(
+                    kind=str(err["loc"][0]) if err.get("loc") else "document",
+                    index=err["loc"][1] if len(err.get("loc", ())) > 1 and isinstance(err["loc"][1], int) else None,
+                    message=f"{'.'.join(str(p) for p in err.get('loc', ()))}: {err.get('msg')}",
+                )
+                for err in exc.errors()
+            ]
+        ) from exc
+    outcome = await BulkService(session).apply(project_id, request)
+    graph = get_graph_engine(project_id)
+    for entity in outcome.entities:
+        graph.add_entity(entity)
+    for edge in outcome.edges:
+        try:
+            graph.add_edge(edge)
+        except ValueError:
+            pass
+    resp = outcome.response
+    return ImportSummary(
+        entities_added=resp.created.entities,
+        entities_merged=len(resp.entity_ids) - resp.created.entities,
+        edges_added=resp.created.relationships,
+        edges_skipped=len(resp.relationship_ids) - resp.created.relationships,
+    )
+
+
 @router.post("/json", response_model=ImportSummary)
 async def import_json(
     project_id: UUID,
@@ -248,6 +284,9 @@ async def import_json(
         data = json.loads(content)
     except json.JSONDecodeError:
         raise HTTPException(status_code=400, detail="Invalid JSON file")
+
+    if isinstance(data, dict) and data.get("format") == AGENT_DOC_FORMAT:
+        return await _import_agent_document(project_id, data, es.session)
 
     if "entities" not in data or "edges" not in data:
         raise HTTPException(status_code=400, detail="JSON must contain 'entities' and 'edges' arrays")

@@ -2,6 +2,12 @@ from fastapi import APIRouter, Depends
 
 from ogi.api import (
     agent,
+    agent_entities,
+    investigation_events,
+    investigations,
+    notes,
+    relationships,
+    sources,
     api_keys,
     edges,
     entities,
@@ -37,6 +43,13 @@ _http_router.include_router(timeline.router)
 _http_router.include_router(map.router)
 _http_router.include_router(locations.router)
 _http_router.include_router(agent.router)
+# Agent-facing API (docs/API-SPEC-v1.md): investigations = projects, relationships = edges.
+_http_router.include_router(investigations.router)
+_http_router.include_router(agent_entities.router)
+_http_router.include_router(relationships.router)
+_http_router.include_router(notes.router)
+_http_router.include_router(sources.router)
+_http_router.include_router(investigation_events.router)
 
 api_router.include_router(_http_router)
 # The WebSocket checks ?token= itself (browsers cannot set headers on WS).

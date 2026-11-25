@@ -12,6 +12,7 @@ from ogi.models import (
     Edge,
     Entity,
     EntityType,
+    InvestigationEvent,
     LocationAggregate,
     ProjectEvent,
     TransformRun,
@@ -99,6 +100,13 @@ class ProjectEventStore:
         edges = list((await self.session.execute(edge_stmt)).scalars().all())
         runs = list((await self.session.execute(run_stmt)).scalars().all())
         audits = list((await self.session.execute(audit_stmt)).scalars().all())
+        investigation_events = list(
+            (
+                await self.session.execute(
+                    select(InvestigationEvent).where(InvestigationEvent.project_id == project_id)
+                )
+            ).scalars().all()
+        )
 
         for entity in entities:
             temporal_geo = _extract_temporal_geo(entity.properties or {})
@@ -167,6 +175,33 @@ class ProjectEventStore:
                         "resource_type": row.resource_type,
                         "resource_id": row.resource_id,
                         "details": row.details,
+                    },
+                )
+            )
+
+        for row in investigation_events:
+            # Agent/analyst-recorded facts: placed at the time they happened, not when stored.
+            events.append(
+                ProjectEvent(
+                    event_id=f"investigation_event:{row.id}",
+                    event_type="investigation_event",
+                    project_id=project_id,
+                    occurred_at=row.occurred_at,
+                    title=row.title,
+                    entity_id=row.entity_ids[0] if row.entity_ids else None,
+                    observed_at=row.occurred_at,
+                    valid_from=row.occurred_at,
+                    valid_to=row.ends_at,
+                    lat=row.lat,
+                    lon=row.lon,
+                    location_label=row.location_label,
+                    payload={
+                        "investigation_event_id": str(row.id),
+                        "description": row.description,
+                        "entity_ids": [str(eid) for eid in row.entity_ids or []],
+                        "confidence": getattr(row.confidence, "value", row.confidence),
+                        "source_url": row.source_url,
+                        "ends_at": row.ends_at.isoformat() if row.ends_at else None,
                     },
                 )
             )

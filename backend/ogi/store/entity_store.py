@@ -7,6 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import delete, select
 
 from ogi.models import Entity, EntityCreate, EntityUpdate, EntityType
+from ogi.models.provenance import higher_confidence, utc
+from ogi.services.provenance import ProvenanceService
 
 
 class EntityStore:
@@ -42,7 +44,12 @@ class EntityStore:
             source=data.source,
             origin_source=origin_source,
             project_id=project_id,
+            confidence=data.confidence,
+            source_url=(data.source_url or "").strip(),
+            accessed_at=utc(data.accessed_at),
+            source_ids=list(dict.fromkeys(data.source_ids)),
         )
+        await ProvenanceService(self.session).link_source_url(project_id, entity)
         self.session.add(entity)
         await self.session.commit()
         await self.session.refresh(entity)
@@ -73,6 +80,17 @@ class EntityStore:
             if entity.weight is not None:
                 existing.weight = max(existing.weight, entity.weight)
 
+            # Provenance: never downgrade confidence; refresh the access time.
+            existing.confidence = higher_confidence(existing.confidence, entity.confidence)
+            if entity.accessed_at is not None:
+                existing.accessed_at = utc(entity.accessed_at)
+            if entity.source_url and not (existing.source_url or "").strip():
+                existing.source_url = entity.source_url
+            for sid in entity.source_ids or []:
+                if sid not in (existing.source_ids or []):
+                    existing.source_ids = [*(existing.source_ids or []), sid]
+            await ProvenanceService(self.session).link_source_url(project_id, existing)
+
             existing.updated_at = datetime.now(timezone.utc)
             self.session.add(existing)
             await self.session.commit()
@@ -85,6 +103,8 @@ class EntityStore:
         now = datetime.now(timezone.utc)
         entity.created_at = now
         entity.updated_at = now
+        entity.accessed_at = utc(entity.accessed_at)
+        await ProvenanceService(self.session).link_source_url(project_id, entity)
         self.session.add(entity)
         await self.session.commit()
         await self.session.refresh(entity)
@@ -133,8 +153,15 @@ class EntityStore:
             return entity
 
         for key, value in update_data.items():
+            if key == "accessed_at":
+                value = utc(value)
+            elif key == "source_ids":
+                value = list(dict.fromkeys(value or []))
             setattr(entity, key, value)
-            
+
+        if "source_url" in update_data:
+            entity.source_url = (entity.source_url or "").strip()
+            await ProvenanceService(self.session).link_source_url(entity.project_id, entity)
         entity.updated_at = datetime.now(timezone.utc)
         self.session.add(entity)
         await self.session.commit()

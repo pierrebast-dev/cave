@@ -6,6 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from ogi.models import Edge, EdgeCreate, EdgeUpdate, Entity
+from ogi.models.provenance import utc
+from ogi.services.provenance import ProvenanceService
 
 
 class EdgeStore:
@@ -45,8 +47,14 @@ class EdgeStore:
             properties=data.properties,
             bidirectional=data.bidirectional,
             source_transform=data.source_transform,
+            notes=data.notes,
             project_id=project_id,
+            confidence=data.confidence,
+            source_url=(data.source_url or "").strip(),
+            accessed_at=utc(data.accessed_at),
+            source_ids=list(dict.fromkeys(data.source_ids)),
         )
+        await ProvenanceService(self.session).link_source_url(project_id, edge)
         self.session.add(edge)
         await self.session.commit()
         await self.session.refresh(edge)
@@ -83,8 +91,15 @@ class EdgeStore:
             return edge
 
         for key, value in update_data.items():
+            if key == "accessed_at":
+                value = utc(value)
+            elif key == "source_ids":
+                value = list(dict.fromkeys(value or []))
             setattr(edge, key, value)
-            
+
+        if "source_url" in update_data:
+            edge.source_url = (edge.source_url or "").strip()
+            await ProvenanceService(self.session).link_source_url(edge.project_id, edge)
         self.session.add(edge)
         await self.session.commit()
         await self.session.refresh(edge)

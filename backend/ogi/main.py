@@ -16,6 +16,7 @@ from ogi.engine.job_runner import reset_job_runner
 from ogi.engine.transform_engine import TransformEngine
 from ogi.api.dependencies import init_transform_engine, init_entity_registry
 from ogi.api.router import api_router
+from ogi.services.bulk import BulkValidationError
 from ogi.version import get_runtime_ogi_version
 
 # Configure logging so all errors are visible in the terminal
@@ -215,6 +216,16 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> JSONRe
         message=message,
         details=details,
         headers=exc.headers,
+    )
+
+
+@app.exception_handler(BulkValidationError)
+async def bulk_validation_exception_handler(request: Request, exc: BulkValidationError) -> JSONResponse:
+    return _error_response(
+        status_code=422,
+        code="BULK_VALIDATION_ERROR",
+        message="Bulk payload rejected; nothing was written",
+        details=exc.as_payload(),
     )
 
 

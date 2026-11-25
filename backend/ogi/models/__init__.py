@@ -10,6 +10,15 @@ from .entity import (
 )
 from .edge import Edge, EdgeCreate, EdgeUpdate
 from .project import Project, ProjectCreate, ProjectUpdate
+from .provenance import Confidence
+from .note import Note, NoteAuthor, NoteCreate, NoteRead, NoteUpdate
+from .source import Source, SourceCreate, SourceRead, SourceUpdate
+from .investigation_event import (
+    InvestigationEvent,
+    InvestigationEventCreate,
+    InvestigationEventRead,
+    InvestigationEventUpdate,
+)
 from .transform import (
     TransformDocumentation,
     TransformResult,
@@ -71,6 +80,11 @@ __all__ = [
     "EntityTypeDocumentation", "EntityTypeTransformRef", "ENTITY_TYPE_DOCS",
     "Edge", "EdgeCreate", "EdgeUpdate",
     "Project", "ProjectCreate", "ProjectUpdate",
+    "Confidence",
+    "Note", "NoteAuthor", "NoteCreate", "NoteRead", "NoteUpdate",
+    "Source", "SourceCreate", "SourceRead", "SourceUpdate",
+    "InvestigationEvent", "InvestigationEventCreate", "InvestigationEventRead",
+    "InvestigationEventUpdate",
     "TransformDocumentation", "TransformResult", "TransformRun", "TransformInfo", "TransformStatus", "TransformJobMessage",
     "Graph",
     "UserProfile",

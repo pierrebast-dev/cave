@@ -17,7 +17,8 @@ config = context.config
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # Keep the app loggers alive when migrations run inside the server process.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # Set the SQLAlchemy URL dynamically based on our app config
 if settings.use_sqlite:
