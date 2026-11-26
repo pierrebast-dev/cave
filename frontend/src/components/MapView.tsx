@@ -538,7 +538,7 @@ export function MapView() {
                     value={draftLabel}
                     onChange={(event) => setDraftLabel(event.target.value)}
                     placeholder="Pinned location"
-                    className="w-full rounded border border-border bg-bg px-3 py-2 text-sm text-text focus:outline-none focus:border-accent"
+                    className="w-full rounded border border-border bg-bg px-3 py-2 text-sm text-text focus:outline-none focus:border-action"
                   />
                 </div>
                 <div>
@@ -548,7 +548,7 @@ export function MapView() {
                     onChange={(event) => setDraftNotes(event.target.value)}
                     rows={3}
                     placeholder="Optional notes"
-                    className="w-full rounded border border-border bg-bg px-3 py-2 text-sm text-text focus:outline-none focus:border-accent"
+                    className="w-full rounded border border-border bg-bg px-3 py-2 text-sm text-text focus:outline-none focus:border-action"
                   />
                 </div>
                 <div className="flex items-center justify-end gap-2">
@@ -561,7 +561,7 @@ export function MapView() {
                   <button
                     onClick={handleCreateLocation}
                     disabled={savingLocation}
-                    className="rounded bg-accent px-3 py-1.5 text-sm text-white hover:bg-accent-hover disabled:opacity-60"
+                    className="rounded bg-action px-3 py-1.5 text-sm text-bg hover:bg-action-hover disabled:opacity-60"
                   >
                     {savingLocation ? "Creating..." : "Create"}
                   </button>

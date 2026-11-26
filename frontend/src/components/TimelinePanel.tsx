@@ -16,7 +16,7 @@ function formatBucketLabel(iso: string, interval: "minute" | "hour" | "day" | "w
 
 export function TimelinePanel() {
   const { currentProject } = useProjectStore();
-  const { loadGraphWindow, loadGraph, setCenterView } = useGraphStore();
+  const { loadGraphWindow, loadGraph } = useGraphStore();
   const [interval, setIntervalValue] = useState<"minute" | "hour" | "day" | "week">("day");
   const [timeline, setTimeline] = useState<TimelineResponse | null>(null);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
@@ -77,13 +77,14 @@ export function TimelinePanel() {
 
   useEffect(() => {
     if (!projectId) return;
-    setCenterView("graph");
+    // Cave: the timeline is its own view (timeline strip + filtered graph),
+    // so selecting a bucket no longer switches to the graph view.
     if (!selectedBucket) {
       void loadGraph(projectId);
       return;
     }
     void loadGraphWindow(projectId, selectedBucket.bucket_start, selectedBucket.bucket_end);
-  }, [selectedBucket, projectId, setCenterView, loadGraphWindow, loadGraph]);
+  }, [selectedBucket, projectId, loadGraphWindow, loadGraph]);
 
   useEffect(() => {
     return () => {
@@ -158,7 +159,7 @@ export function TimelinePanel() {
                     key={`${bucket.bucket_start}-${idx}`}
                     onClick={() => setSelectedIndex(idx)}
                     title={`${formatBucketLabel(bucket.bucket_start, interval)} (${bucket.count})`}
-                    className={`rounded-t transition-colors ${active ? "bg-accent" : "bg-surface-hover hover:bg-accent/70"}`}
+                    className={`rounded-t transition-colors ${active ? "bg-action" : "bg-surface-hover hover:bg-action/70"}`}
                     style={{ height: `${h}px` }}
                   />
                 );

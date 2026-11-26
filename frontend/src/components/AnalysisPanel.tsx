@@ -108,7 +108,7 @@ export function AnalysisPanel() {
           <button
             onClick={handleRun}
             disabled={running}
-            className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 text-xs bg-accent text-white rounded hover:bg-accent-hover disabled:opacity-50"
+            className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 text-xs bg-action text-bg rounded hover:bg-action-hover disabled:opacity-50"
           >
             {running ? (
               <Loader2 size={12} className="animate-spin" />
@@ -151,7 +151,7 @@ export function AnalysisPanel() {
                     <span className="text-text">{item.value}</span>
                     <span className="text-[10px] text-text-muted">({item.type})</span>
                   </div>
-                  <span className="text-accent font-mono text-[10px]">{item.score}</span>
+                  <span className="text-action font-mono text-[10px]">{item.score}</span>
                 </div>
               ))}
             </div>

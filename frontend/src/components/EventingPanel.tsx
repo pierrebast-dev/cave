@@ -158,7 +158,7 @@ export function EventingPanel() {
                     <div
                       key={event.event_id}
                       className={`w-full rounded border p-2 text-left transition-colors ${
-                        isExpanded ? "border-accent bg-accent/10" : "border-border bg-surface/40 hover:bg-surface-hover"
+                        isExpanded ? "border-action bg-action/10" : "border-border bg-surface/40 hover:bg-surface-hover"
                       }`}
                     >
                       <div className="mb-1 flex w-full items-start justify-between gap-2 text-left">
@@ -311,7 +311,7 @@ export function EventingPanel() {
                             href={mapUrl}
                             target="_blank"
                             rel="noreferrer"
-                            className="inline-flex items-center gap-1 text-accent hover:underline"
+                            className="inline-flex items-center gap-1 text-action hover:underline"
                           >
                             Open in map <ExternalLink size={11} />
                           </a>
@@ -319,7 +319,7 @@ export function EventingPanel() {
                         {firstEntityId && (
                           <button
                             onClick={() => jumpToEntity(firstEntityId)}
-                            className="ml-3 inline-flex items-center gap-1 text-accent hover:underline"
+                            className="ml-3 inline-flex items-center gap-1 text-action hover:underline"
                           >
                             Jump to entity
                           </button>

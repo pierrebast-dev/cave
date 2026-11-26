@@ -106,8 +106,8 @@ export function ChangeIconDialog({
                         onClick={() => setSelectedIcon(iconName)}
                         className={`rounded-lg border px-2 py-3 text-center transition ${
                           isSelected
-                            ? "border-accent bg-accent/10 text-text"
-                            : "border-border bg-surface text-text-muted hover:border-accent/60 hover:text-text"
+                            ? "border-action bg-action/10 text-text"
+                            : "border-border bg-surface text-text-muted hover:border-action/60 hover:text-text"
                         }`}
                       >
                         <div className="mb-2 flex justify-center">
@@ -139,7 +139,7 @@ export function ChangeIconDialog({
             type="button"
             onClick={handleSave}
             disabled={saving}
-            className="inline-flex items-center gap-2 rounded-lg bg-accent px-3 py-2 text-sm text-white hover:bg-accent-hover disabled:opacity-60"
+            className="inline-flex items-center gap-2 rounded-lg bg-action px-3 py-2 text-sm text-bg hover:bg-action-hover disabled:opacity-60"
           >
             <Save size={14} />
             {saving ? "Saving..." : "Save"}

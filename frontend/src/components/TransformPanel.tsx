@@ -117,9 +117,9 @@ export function TransformPanel() {
                     className="flex-1 min-w-0 flex items-center gap-2 px-2 py-2 rounded text-xs text-text hover:bg-surface-hover disabled:opacity-50"
                   >
                     {active ? (
-                      <Loader2 size={12} className="animate-spin text-accent shrink-0" />
+                      <Loader2 size={12} className="animate-spin text-action shrink-0" />
                     ) : (
-                      <Play size={12} className="text-accent shrink-0" />
+                      <Play size={12} className="text-action shrink-0" />
                     )}
                     <div className="text-left min-w-0">
                       <p className="font-medium">{t.display_name}</p>
@@ -185,7 +185,7 @@ export function TransformPanel() {
 function ActiveJobItem({ job, onCancel }: { job: TransformJob; onCancel: (id: string) => void }) {
   return (
     <div className="flex items-center gap-1.5 px-1 py-1 text-[10px]">
-      <Loader2 size={10} className="animate-spin text-accent shrink-0" />
+      <Loader2 size={10} className="animate-spin text-action shrink-0" />
       <span className="truncate flex-1 text-text">{job.transformName}</span>
       <span className="text-text-muted">{job.status}</span>
       <button

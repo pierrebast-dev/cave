@@ -46,7 +46,7 @@ function TransformList({
     <ul className="space-y-1.5">
       {transforms.map((t) => (
         <li key={t.name} className="flex items-start gap-1.5">
-          <ArrowRight size={11} className="mt-0.5 shrink-0 text-accent" />
+          <ArrowRight size={11} className="mt-0.5 shrink-0 text-action" />
           <div className="min-w-0">
             <p className="text-xs text-text">{t.display_name}</p>
             <p className="text-[10px] text-text-muted">{t.description}</p>

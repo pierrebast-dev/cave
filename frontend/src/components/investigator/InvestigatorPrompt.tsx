@@ -40,7 +40,7 @@ export function InvestigatorPrompt({
         <button
           onClick={onStart}
           disabled={disabled || !prompt.trim() || (scopeMode === "selected" && selectedDisabled)}
-          className="rounded border border-accent/50 bg-accent/10 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/15 disabled:cursor-not-allowed disabled:opacity-50"
+          className="shrink-0 whitespace-nowrap rounded border border-action/50 bg-action/10 px-3 py-1.5 text-xs font-medium text-action hover:bg-action/15 disabled:cursor-not-allowed disabled:opacity-50"
         >
           Start Run
         </button>
@@ -51,7 +51,7 @@ export function InvestigatorPrompt({
         disabled={disabled}
         rows={4}
         placeholder="Example: Investigate the selected infrastructure for ownership, external exposure, and high-confidence pivots."
-        className="w-full rounded border border-border bg-bg px-3 py-2 text-xs text-text outline-none transition-colors placeholder:text-text-muted focus:border-accent"
+        className="w-full rounded border border-border bg-bg px-3 py-2 text-xs text-text outline-none transition-colors placeholder:text-text-muted focus:border-action"
       />
       <div className="mt-3 flex flex-wrap items-center gap-3">
         <label className="flex items-center gap-2 text-[11px] text-text-muted">

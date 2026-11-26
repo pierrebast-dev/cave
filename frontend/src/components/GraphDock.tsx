@@ -1,21 +1,12 @@
 import { useState, useEffect } from "react";
-import { Link } from "react-router";
 import {
   LayoutGrid,
   Wand2,
   ZoomIn,
   ZoomOut,
   Focus,
-  Undo2,
-  Redo2,
-  KeyRound,
   Lock,
   Unlock,
-  ChevronRight,
-  House,
-  Table,
-  Network,
-  Map as MapIcon,
   EyeOff,
   Eye,
   Tags,
@@ -23,10 +14,8 @@ import {
   Play,
   RotateCcw,
 } from "lucide-react";
-import { ApiKeySettings } from "./ApiKeySettings";
 import { useProjectStore } from "../stores/projectStore";
 import { useGraphStore } from "../stores/graphStore";
-import { useUndoStore } from "../stores/undoStore";
 import { getSigmaRef } from "../stores/sigmaRef";
 import {
   applyGraphLayout,
@@ -38,18 +27,20 @@ import { api } from "../api/client";
 import type { TransformInfo } from "../types/transform";
 import { toast } from "sonner";
 import { useTransformJobStore } from "../stores/transformJobStore";
+import { useUIStore } from "../stores/uiStore";
 
-export function Toolbar() {
+/**
+ * Floating graph dock (bottom-center). Former OGI top toolbar: navigation,
+ * undo/redo, view switch and API keys moved to the header and ⌘K; the graph
+ * tools stay here unchanged. Restyled with shadcn in step 4.
+ */
+export function GraphDock() {
   const { currentProject } = useProjectStore();
   const {
     graph,
     entities,
     edges,
-    centerView,
-    setCenterView,
     persistPositions,
-    performUndo,
-    performRedo,
     selectedNodeId,
     selectedNodeIds,
     selectedEdgeId,
@@ -71,12 +62,9 @@ export function Toolbar() {
     setHideIsolates,
     setHideLowDegree,
     clearDeclutterState,
-    removeEntities,
   } = useGraphStore();
   const submitJob = useTransformJobStore((s) => s.submitJob);
-  const canUndo = useUndoStore((s) => s.undoStack.length > 0);
-  const canRedo = useUndoStore((s) => s.redoStack.length > 0);
-  const [showApiKeys, setShowApiKeys] = useState(false);
+  const requestDelete = useUIStore((s) => s.requestDelete);
   const [showHiddenItems, setShowHiddenItems] = useState(false);
   const [showDeclutter, setShowDeclutter] = useState(false);
   const [showBulkActions, setShowBulkActions] = useState(false);
@@ -148,21 +136,10 @@ export function Toolbar() {
       .catch(() => setAllTransforms([]));
   }, [showBulkTransforms, allTransforms.length]);
 
-  const handleBulkDelete = async () => {
-    if (!currentProject || selectedEntities.length === 0) return;
-    if (
-      !window.confirm(
-        `Delete ${selectedEntities.length} selected entit${selectedEntities.length === 1 ? "y" : "ies"}?`,
-      )
-    )
-      return;
-    await removeEntities(
-      currentProject.id,
-      selectedEntities.map((entity) => entity.id),
-    );
-    toast.success(
-      `Deleted ${selectedEntities.length} selected entit${selectedEntities.length === 1 ? "y" : "ies"}`,
-    );
+  // Deletion goes through the shared confirmation dialog (DeleteConfirmDialog).
+  const handleBulkDelete = () => {
+    if (selectedEntities.length === 0) return;
+    requestDelete(selectedEntities.map((entity) => entity.id));
     setShowBulkActions(false);
   };
 
@@ -224,48 +201,12 @@ export function Toolbar() {
   };
 
   return (
-    <div className="flex items-center h-10 px-3 bg-surface border-b border-border gap-2">
-      {currentProject && (
-        <>
-          <Link
-            to="/"
-            className="flex items-center justify-center rounded p-1 text-text-muted transition-colors hover:bg-surface-hover hover:text-text"
-            title="Projects home"
-            aria-label="Projects home"
-          >
-            <House size={13} />
-          </Link>
-          <ChevronRight size={12} className="text-text-muted" />
-          <span className="text-sm text-text truncate max-w-48">
-            {currentProject.name}
-          </span>
-        </>
-      )}
-
-      <div className="flex-1" />
-
-      {/* Undo / Redo */}
-      <button
-        onClick={() => currentProject && performUndo(currentProject.id)}
-        disabled={!canUndo}
-        className="p-1.5 text-text-muted hover:text-text hover:bg-surface-hover rounded disabled:opacity-30 disabled:cursor-default"
-        title="Undo (Ctrl+Z)"
-      >
-        <Undo2 size={14} />
-      </button>
-      <button
-        onClick={() => currentProject && performRedo(currentProject.id)}
-        disabled={!canRedo}
-        className="p-1.5 text-text-muted hover:text-text hover:bg-surface-hover rounded disabled:opacity-30 disabled:cursor-default"
-        title="Redo (Ctrl+Y)"
-      >
-        <Redo2 size={14} />
-      </button>
-
-      {centerView === "graph" && (
-        <>
-          <div className="w-px h-4 bg-border" />
-
+    <div
+      role="toolbar"
+      aria-label="Graph tools"
+      className="surface-float absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-xl px-2 py-1.5"
+    >
+      <>
           {/* Zoom controls */}
           <button
             onClick={handleZoomIn}
@@ -346,7 +287,7 @@ export function Toolbar() {
                     Bulk
                   </button>
                   {showBulkActions && (
-                    <div className="absolute right-0 top-8 z-50 w-64 rounded border border-border bg-surface shadow-lg p-2 space-y-1">
+                    <div className="absolute right-0 bottom-11 z-50 w-64 rounded border border-border bg-surface shadow-lg p-2 space-y-1">
                       <div className="text-[11px] text-text-muted px-1 pb-1">
                         {selectedNodeIds.size} selected entit
                         {selectedNodeIds.size === 1 ? "y" : "ies"}
@@ -457,7 +398,7 @@ export function Toolbar() {
                   onClick={() => setShowDeclutter((open) => !open)}
                   className={`flex items-center gap-1 px-2 py-1 text-xs rounded ${
                     hasActiveDeclutter
-                      ? "text-accent bg-surface-hover"
+                      ? "text-action bg-surface-hover"
                       : "text-text-muted hover:text-text hover:bg-surface-hover"
                   }`}
                   title="Focus and declutter tools"
@@ -466,7 +407,7 @@ export function Toolbar() {
                   Focus
                 </button>
                 {showDeclutter && currentProject && (
-                  <div className="absolute right-0 top-8 z-50 w-72 rounded border border-border bg-surface shadow-lg p-2 space-y-2">
+                  <div className="absolute right-0 bottom-11 z-50 w-72 rounded border border-border bg-surface shadow-lg p-2 space-y-2">
                     <div className="flex items-center justify-between">
                       <div>
                         <div className="text-xs font-medium text-text">
@@ -479,7 +420,7 @@ export function Toolbar() {
                       <button
                         onClick={() => clearDeclutterState(currentProject.id)}
                         disabled={!hasActiveDeclutter}
-                        className="text-[11px] text-accent disabled:opacity-40"
+                        className="text-[11px] text-action disabled:opacity-40"
                       >
                         Clear
                       </button>
@@ -496,7 +437,7 @@ export function Toolbar() {
                         disabled={!canUseSelectionFocus}
                         className={`w-full rounded px-2 py-1.5 text-left text-xs ${
                           declutterState.focusMode === "selection"
-                            ? "bg-accent/15 text-accent"
+                            ? "bg-action/15 text-action"
                             : "text-text hover:bg-surface-hover"
                         } disabled:opacity-40`}
                       >
@@ -509,7 +450,7 @@ export function Toolbar() {
                         disabled={!canUseSelectionFocus}
                         className={`w-full rounded px-2 py-1.5 text-left text-xs ${
                           declutterState.focusMode === "neighbors-1"
-                            ? "bg-accent/15 text-accent"
+                            ? "bg-action/15 text-action"
                             : "text-text hover:bg-surface-hover"
                         } disabled:opacity-40`}
                       >
@@ -522,7 +463,7 @@ export function Toolbar() {
                         disabled={!canUseSelectionFocus}
                         className={`w-full rounded px-2 py-1.5 text-left text-xs ${
                           declutterState.focusMode === "neighbors-2"
-                            ? "bg-accent/15 text-accent"
+                            ? "bg-action/15 text-action"
                             : "text-text hover:bg-surface-hover"
                         } disabled:opacity-40`}
                       >
@@ -535,7 +476,7 @@ export function Toolbar() {
                         disabled={!searchQuery.trim()}
                         className={`w-full rounded px-2 py-1.5 text-left text-xs ${
                           declutterState.focusMode === "search"
-                            ? "bg-accent/15 text-accent"
+                            ? "bg-action/15 text-action"
                             : "text-text hover:bg-surface-hover"
                         } disabled:opacity-40`}
                       >
@@ -558,7 +499,7 @@ export function Toolbar() {
                               e.target.checked,
                             )
                           }
-                          className="accent-accent"
+                          className="accent-action"
                         />
                       </label>
                       <label className="flex items-center justify-between gap-3 rounded px-2 py-1.5 text-xs text-text hover:bg-surface-hover">
@@ -569,7 +510,7 @@ export function Toolbar() {
                           onChange={(e) =>
                             setHideIsolates(currentProject.id, e.target.checked)
                           }
-                          className="accent-accent"
+                          className="accent-action"
                         />
                       </label>
                       <label className="flex items-center justify-between gap-3 rounded px-2 py-1.5 text-xs text-text hover:bg-surface-hover">
@@ -583,7 +524,7 @@ export function Toolbar() {
                               e.target.checked,
                             )
                           }
-                          className="accent-accent"
+                          className="accent-action"
                         />
                       </label>
                     </div>
@@ -604,7 +545,7 @@ export function Toolbar() {
                     : ""}
                 </button>
                 {showHiddenItems && (
-                  <div className="absolute right-0 top-8 z-50 w-80 rounded border border-border bg-surface shadow-lg p-2">
+                  <div className="absolute right-0 bottom-11 z-50 w-80 rounded border border-border bg-surface shadow-lg p-2">
                     <div className="flex items-center justify-between mb-2">
                       <span className="text-xs font-medium text-text">
                         Hidden Items
@@ -618,7 +559,7 @@ export function Toolbar() {
                           (manualHiddenNodeIds.size === 0 &&
                             manualHiddenEdgeIds.size === 0)
                         }
-                        className="text-[11px] text-accent disabled:opacity-40"
+                        className="text-[11px] text-action disabled:opacity-40"
                       >
                         Unhide all
                       </button>
@@ -653,7 +594,7 @@ export function Toolbar() {
                                       currentProject &&
                                       unhideNode(currentProject.id, entity.id)
                                     }
-                                    className="text-[11px] text-accent"
+                                    className="text-[11px] text-action"
                                   >
                                     Show
                                   </button>
@@ -687,7 +628,7 @@ export function Toolbar() {
                                       currentProject &&
                                       unhideEdge(currentProject.id, edge.id)
                                     }
-                                    className="text-[11px] text-accent"
+                                    className="text-[11px] text-action"
                                   >
                                     Show
                                   </button>
@@ -702,46 +643,8 @@ export function Toolbar() {
                 )}
               </div>
 
-              <div className="w-px h-4 bg-border" />
             </>
         </>
-      )}
-
-      <button
-        onClick={() => setCenterView("graph")}
-        className={`p-1.5 rounded ${centerView === "graph" ? "text-accent bg-surface-hover" : "text-text-muted hover:text-text hover:bg-surface-hover"}`}
-        title="Graph view"
-      >
-        <Network size={14} />
-      </button>
-      <button
-        onClick={() => setCenterView("table")}
-        className={`p-1.5 rounded ${centerView === "table" ? "text-accent bg-surface-hover" : "text-text-muted hover:text-text hover:bg-surface-hover"}`}
-        title="Table view"
-      >
-        <Table size={14} />
-      </button>
-      <button
-        onClick={() => setCenterView("map")}
-        className={`p-1.5 rounded ${centerView === "map" ? "text-accent bg-surface-hover" : "text-text-muted hover:text-text hover:bg-surface-hover"}`}
-        title="Map view"
-      >
-        <MapIcon size={14} />
-      </button>
-
-      <div className="w-px h-4 bg-border" />
-      <button
-        onClick={() => setShowApiKeys(true)}
-        className="p-1.5 rounded text-text-muted hover:text-text hover:bg-surface-hover"
-        title="API keys"
-      >
-        <KeyRound size={14} />
-      </button>
-
-      <ApiKeySettings
-        open={showApiKeys}
-        onClose={() => setShowApiKeys(false)}
-      />
     </div>
   );
 }

@@ -464,6 +464,16 @@ export function GraphCanvas() {
     };
   }, [initSigma]);
 
+  // Cave: the canvas also resizes when side panels open/close or are dragged,
+  // not only on window resize (which is all Sigma listens to).
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => sigmaRef.current?.refresh());
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   // Unified node/edge reducer — handles selection highlight + overlays (search, analysis).
   // GraphCanvas is the sole owner of nodeReducer/edgeReducer to prevent competing overwrites.
   useEffect(() => {
@@ -874,7 +884,7 @@ export function GraphCanvas() {
       </div>
       {selectionBox && (
         <div
-          className="pointer-events-none absolute border border-accent/70 bg-accent/10"
+          className="pointer-events-none absolute border border-action/70 bg-action/10"
           style={{
             left: Math.min(selectionBox.startX, selectionBox.x),
             top: Math.min(selectionBox.startY, selectionBox.y),

@@ -129,21 +129,21 @@ export function ExportImportDialog({ open, onClose }: ExportImportDialogProps) {
                 Export all entities and edges from "{currentProject.name}"
               </p>
               <button onClick={() => void handleExport("json")} className={btnClass}>
-                <Download size={14} className="text-accent" />
+                <Download size={14} className="text-action" />
                 <div className="text-left">
                   <p className="font-medium">OpenGraph Intel JSON</p>
                   <p className="text-[10px] text-text-muted">Full project data, re-importable</p>
                 </div>
               </button>
               <button onClick={() => void handleExport("csv")} className={btnClass}>
-                <Download size={14} className="text-accent" />
+                <Download size={14} className="text-action" />
                 <div className="text-left">
                   <p className="font-medium">CSV (ZIP)</p>
                   <p className="text-[10px] text-text-muted">Entities + edges as CSV files</p>
                 </div>
               </button>
               <button onClick={() => void handleExport("graphml")} className={btnClass}>
-                <Download size={14} className="text-accent" />
+                <Download size={14} className="text-action" />
                 <div className="text-left">
                   <p className="font-medium">GraphML</p>
                   <p className="text-[10px] text-text-muted">Compatible with Gephi, yEd</p>
@@ -154,7 +154,7 @@ export function ExportImportDialog({ open, onClose }: ExportImportDialogProps) {
                 disabled={graphExporting}
                 className={`${btnClass} disabled:opacity-50 disabled:cursor-not-allowed`}
               >
-                <Download size={14} className="text-accent" />
+                <Download size={14} className="text-action" />
                 <div className="text-left">
                   <p className="font-medium">Graph PNG</p>
                   <p className="text-[10px] text-text-muted">
@@ -173,7 +173,7 @@ export function ExportImportDialog({ open, onClose }: ExportImportDialogProps) {
               </p>
               <div
                 onClick={() => fileInputRef.current?.click()}
-                className="flex flex-col items-center justify-center gap-2 p-6 border-2 border-dashed border-border rounded-lg cursor-pointer hover:border-accent transition-colors"
+                className="flex flex-col items-center justify-center gap-2 p-6 border-2 border-dashed border-border rounded-lg cursor-pointer hover:border-action transition-colors"
               >
                 <Upload size={24} className="text-text-muted" />
                 <p className="text-xs text-text-muted">

@@ -1,80 +1,109 @@
 import { useEffect } from "react";
 import { useGraphStore } from "../stores/graphStore";
 import { useProjectStore } from "../stores/projectStore";
+import { useUIStore } from "../stores/uiStore";
 import { getSigmaRef } from "../stores/sigmaRef";
+import { viewForKey } from "../lib/views";
 
+/** True when the key event comes from a text field (shortcuts must not fire). */
+function isTyping(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  return el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable;
+}
+
+/** True while a modal (dialog, sheet, palette) is open: global keys stay quiet. */
+function modalOpen(): boolean {
+  return Boolean(document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]'));
+}
+
+/**
+ * Global shortcuts (PLAN.md › QUALITÉ UI):
+ *   ⌘K / Ctrl+K  search palette          1–4  switch view
+ *   Esc          deselect, then close panels
+ *   Del          delete selection (with confirmation)
+ *   Ctrl+Z / Y   undo / redo              + − 0  zoom (graph)
+ *   ?            keyboard shortcuts
+ */
 export function useKeyboardShortcuts() {
-  const { selectedNodeId, selectedNodeIds, selectedEdgeId, removeEntities, removeEdge, clearSelection, performUndo, performRedo } =
+  const { selectedNodeIds, selectedEdgeId, removeEdge, clearSelection, performUndo, performRedo, setCenterView } =
     useGraphStore();
   const { currentProject } = useProjectStore();
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      // Don't intercept when typing in inputs
-      const target = e.target as HTMLElement;
-      if (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable) {
+      const ctrl = e.ctrlKey || e.metaKey;
+      const ui = useUIStore.getState();
+
+      // ⌘K works everywhere, even inside inputs.
+      if (ctrl && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        ui.setCommandOpen(!ui.commandOpen);
         return;
       }
+
+      // defaultPrevented: a dialog/menu already consumed this key (e.g. Esc closing it).
+      if (e.defaultPrevented || isTyping(e.target) || modalOpen()) return;
 
       const sigma = getSigmaRef();
-      const ctrl = e.ctrlKey || e.metaKey;
 
-      // Ctrl+Z — undo
-      if (ctrl && e.key === "z" && !e.shiftKey) {
+      if (ctrl && e.key.toLowerCase() === "z" && !e.shiftKey) {
         e.preventDefault();
-        if (currentProject) performUndo(currentProject.id);
+        if (currentProject) void performUndo(currentProject.id);
+        return;
+      }
+      if ((ctrl && e.key.toLowerCase() === "y") || (ctrl && e.key.toLowerCase() === "z" && e.shiftKey)) {
+        e.preventDefault();
+        if (currentProject) void performRedo(currentProject.id);
+        return;
+      }
+      if (ctrl || e.altKey) return;
+
+      // 1–4: switch view
+      const view = viewForKey(e.key);
+      if (view) {
+        e.preventDefault();
+        setCenterView(view);
         return;
       }
 
-      // Ctrl+Y or Ctrl+Shift+Z — redo
-      if ((ctrl && e.key === "y") || (ctrl && e.key === "z" && e.shiftKey)) {
-        e.preventDefault();
-        if (currentProject) performRedo(currentProject.id);
-        return;
-      }
-
-      // Delete / Backspace — delete selected
+      // Delete / Backspace: entities need confirmation; a single edge is undoable.
       if (e.key === "Delete" || e.key === "Backspace") {
-        if (currentProject && selectedNodeIds.size > 0) {
+        if (!currentProject) return;
+        if (selectedNodeIds.size > 0) {
           e.preventDefault();
-          void removeEntities(currentProject.id, [...selectedNodeIds]);
-        } else if (currentProject && selectedEdgeId) {
+          ui.requestDelete([...selectedNodeIds]);
+        } else if (selectedEdgeId) {
           e.preventDefault();
-          removeEdge(currentProject.id, selectedEdgeId);
+          void removeEdge(currentProject.id, selectedEdgeId);
         }
+        return;
       }
 
-      // Escape — deselect
+      // Esc: first clear the selection, then close side panels.
       if (e.key === "Escape") {
-        clearSelection();
+        if (selectedNodeIds.size > 0 || selectedEdgeId) clearSelection();
+        else if (ui.rightOpen) ui.setRightOpen(false);
+        else if (ui.leftOpen) ui.setLeftOpen(false);
+        return;
       }
 
-      // + / = — zoom in
       if (e.key === "+" || e.key === "=") {
         e.preventDefault();
         sigma?.getCamera().animatedZoom({ duration: 200 });
-      }
-
-      // - — zoom out
-      if (e.key === "-") {
+      } else if (e.key === "-") {
         e.preventDefault();
         sigma?.getCamera().animatedUnzoom({ duration: 200 });
-      }
-
-      // 0 — fit to screen
-      if (e.key === "0" && !ctrl) {
+      } else if (e.key === "0") {
         e.preventDefault();
-        sigma?.getCamera().animatedReset({ duration: 300 });
-      }
-
-      // ? — show keyboard shortcuts
-      if (e.key === "?") {
+        sigma?.getCamera().animatedReset({ duration: 200 });
+      } else if (e.key === "?") {
         e.preventDefault();
-        window.dispatchEvent(new CustomEvent("ogi-toggle-shortcuts"));
+        ui.setShortcutsOpen(true);
       }
     };
 
     document.addEventListener("keydown", handler);
     return () => document.removeEventListener("keydown", handler);
-  }, [selectedNodeId, selectedNodeIds, selectedEdgeId, currentProject, removeEntities, removeEdge, clearSelection, performUndo, performRedo]);
+  }, [selectedNodeIds, selectedEdgeId, currentProject, removeEdge, clearSelection, performUndo, performRedo, setCenterView]);
 }

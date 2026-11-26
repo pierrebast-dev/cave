@@ -1,87 +1,237 @@
 @import "tailwindcss";
+@import "tw-animate-css";
 
-/* Dark only: data-theme="dark" is set on <html> in index.html. */
-@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+/*
+ * Cave — single dark, monochrome theme (see PLAN.md › INTERFACE).
+ *
+ * <html class="dark"> is forced in index.html. All tokens are CSS variables,
+ * so a light mode can be added later by defining a :root set without touching
+ * components. Colour is reserved for meaning (confidence, clusters, strong
+ * links, errors); everything else is grey.
+ */
+@custom-variant dark (&:is(.dark *));
 
-@theme {
-  --color-bg: #0f1117;
-  --color-surface: #1a1d27;
-  --color-surface-hover: #242837;
-  --color-border: #2e3348;
-  --color-text: #e1e4ed;
-  --color-text-muted: #8b8fa3;
-  --color-accent: #6366f1;
-  --color-accent-hover: #818cf8;
-  --color-danger: #ef4444;
-  --color-success: #22c55e;
-  --color-warning: #f59e0b;
-  --color-overlay: rgba(15, 17, 23, 0.75);
+/* ── Base tokens (dark) ────────────────────────────────────────────────── */
+:root,
+.dark {
+  color-scheme: dark;
+
+  /* Palette from PLAN.md */
+  --cave-bg: #0a0a0b;
+  --cave-surface: #161618;
+  --cave-elevated: #1f1f22;
+  --cave-border: #2c2c2e;
+  --cave-text: #f5f5f7;
+  --cave-text-secondary: #8e8e93;
+
+  /* shadcn/ui semantic tokens */
+  --radius: 0.625rem;
+  --background: var(--cave-bg);
+  --foreground: var(--cave-text);
+  --card: var(--cave-surface);
+  --card-foreground: var(--cave-text);
+  --popover: var(--cave-elevated);
+  --popover-foreground: var(--cave-text);
+  --primary: var(--cave-text); /* action accent = white, no blue */
+  --primary-foreground: var(--cave-bg);
+  --secondary: var(--cave-elevated);
+  --secondary-foreground: var(--cave-text);
+  --muted: var(--cave-surface);
+  --muted-foreground: var(--cave-text-secondary);
+  --accent: #2a2a2d; /* hover / highlighted surface */
+  --accent-foreground: var(--cave-text);
+  --destructive: #ff6961;
+  --border: var(--cave-border);
+  --input: var(--cave-border);
+  --ring: rgba(245, 245, 247, 0.55);
+
+  --sidebar: var(--cave-surface);
+  --sidebar-foreground: var(--cave-text);
+  --sidebar-primary: var(--cave-text);
+  --sidebar-primary-foreground: var(--cave-bg);
+  --sidebar-accent: #2a2a2d;
+  --sidebar-accent-foreground: var(--cave-text);
+  --sidebar-border: var(--cave-border);
+  --sidebar-ring: rgba(245, 245, 247, 0.55);
+
+  /* Confidence — the only palette. Desaturated + lightened for dark bg.
+     Always paired with a label or line style, never colour alone. */
+  --confidence-confirmed: #7fd49a;
+  --confidence-probable: #8ab4f8;
+  --confidence-plausible: #f2c46d;
+  --confidence-speculative: #8e8e93;
+
+  /* Floating chrome (dock, header): lighter surface + translucent border */
+  --float-bg: rgba(31, 31, 34, 0.72);
+  --float-border: rgba(255, 255, 255, 0.08);
+
+  /* Motion */
+  --ease-out-cave: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-fast: 150ms;
+  --duration-base: 200ms;
 }
 
+@theme inline {
+  /* Typography */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter",
+    system-ui, sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, monospace;
 
-[data-theme="dark"] {
-  color-scheme: dark;
-  --color-bg: #0f1117;
-  --color-surface: #1a1d27;
-  --color-surface-hover: #242837;
-  --color-border: #2e3348;
-  --color-text: #e1e4ed;
-  --color-text-muted: #8b8fa3;
-  --color-accent: #6366f1;
-  --color-accent-hover: #818cf8;
-  --color-danger: #ef4444;
-  --color-success: #22c55e;
-  --color-warning: #f59e0b;
-  --color-overlay: rgba(15, 17, 23, 0.75);
+  /* Radius scale */
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  /* shadcn colours */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  --color-confidence-confirmed: var(--confidence-confirmed);
+  --color-confidence-probable: var(--confidence-probable);
+  --color-confidence-plausible: var(--confidence-plausible);
+  --color-confidence-speculative: var(--confidence-speculative);
+
+  --color-elevated: var(--cave-elevated);
+
+  /*
+   * Legacy OGI tokens, mapped onto the new palette so components that are
+   * not migrated yet (step 4+) already look monochrome. "action" replaces
+   * OGI's indigo "accent" (renamed so it does not clash with shadcn's accent).
+   */
+  --color-bg: var(--cave-bg);
+  --color-surface: var(--cave-surface);
+  --color-surface-hover: var(--cave-elevated);
+  --color-text: var(--cave-text);
+  --color-text-muted: var(--cave-text-secondary);
+  --color-action: var(--cave-text);
+  --color-action-hover: #ffffff;
+  --color-danger: var(--destructive);
+  --color-success: var(--confidence-confirmed);
+  --color-warning: var(--confidence-plausible);
+  --color-overlay: rgba(10, 10, 11, 0.72);
 }
 
 @layer base {
-  :root {
-    color-scheme: dark;
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
   }
 
   body {
-    background-color: var(--color-bg);
-    color: var(--color-text);
-    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    @apply bg-background text-foreground font-sans antialiased;
+    font-size: 13px;
   }
 
-  /* Focus ring for keyboard navigation */
+  /* Visible keyboard focus everywhere (accessibility) */
   :focus-visible {
-    outline: 2px solid var(--color-accent);
+    outline: 2px solid var(--ring);
     outline-offset: 2px;
-    border-radius: 2px;
   }
 
-  /* Smooth transitions on interactive elements */
-  button, input, textarea, select, a {
-    transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, opacity 150ms ease;
+  button,
+  input,
+  textarea,
+  select,
+  a {
+    transition:
+      background-color var(--duration-fast) var(--ease-out-cave),
+      color var(--duration-fast) var(--ease-out-cave),
+      border-color var(--duration-fast) var(--ease-out-cave),
+      opacity var(--duration-fast) var(--ease-out-cave);
+  }
+
+  /* Native checkboxes, radios, ranges: monochrome, not browser blue */
+  :root {
+    accent-color: var(--cave-text);
+  }
+
+  /* Lucide icons: thin stroke everywhere */
+  svg.lucide {
+    stroke-width: 1.5;
   }
 }
 
-/* Skeleton loading pulse */
+/* Respect reduced motion: kill transitions and animations */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Legacy OGI keyframes (kept until views migrate to shadcn Skeleton) */
 @keyframes skeleton-pulse {
-  0%, 100% { opacity: 0.4; }
-  50% { opacity: 0.8; }
+  0%,
+  100% {
+    opacity: 0.4;
+  }
+  50% {
+    opacity: 0.8;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 @layer utilities {
   .skeleton {
     animation: skeleton-pulse 1.5s ease-in-out infinite;
-    background-color: var(--color-border);
+    background-color: var(--border);
     border-radius: 4px;
   }
-}
 
-/* Fade-in animation */
-@keyframes fade-in {
-  from { opacity: 0; transform: translateY(-4px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-@layer utilities {
   .animate-fade-in {
-    animation: fade-in 150ms ease-out;
+    animation: fade-in var(--duration-fast) var(--ease-out-cave);
+  }
+
+  /* Floating glass chrome: header + per-view dock */
+  .surface-float {
+    background-color: var(--float-bg);
+    border: 1px solid var(--float-border);
+    backdrop-filter: blur(16px) saturate(140%);
+    -webkit-backdrop-filter: blur(16px) saturate(140%);
   }
 }
 
@@ -91,14 +241,14 @@
 }
 
 ::-webkit-scrollbar-track {
-  background: var(--color-bg);
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--color-border);
+  background: var(--border);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--color-text-muted);
+  background: var(--muted-foreground);
 }

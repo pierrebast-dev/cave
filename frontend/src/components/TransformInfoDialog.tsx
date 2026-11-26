@@ -172,7 +172,7 @@ export function TransformInfoDialog({ open, transform, onClose }: TransformInfoD
             <div className="border-t border-border pt-3">
               <button
                 onClick={() => setShowReadme((v) => !v)}
-                className="text-xs text-accent hover:underline flex items-center gap-1"
+                className="text-xs text-action hover:underline flex items-center gap-1"
               >
                 <BookOpen size={12} />
                 {showReadme ? "Hide full README" : "Show full README"}
@@ -194,7 +194,7 @@ export function TransformInfoDialog({ open, transform, onClose }: TransformInfoD
                 href={doc.plugin_homepage}
                 target="_blank"
                 rel="noreferrer noopener"
-                className="text-accent hover:underline"
+                className="text-action hover:underline"
               >
                 Homepage
               </a>
@@ -204,7 +204,7 @@ export function TransformInfoDialog({ open, transform, onClose }: TransformInfoD
                 href={doc.plugin_repository}
                 target="_blank"
                 rel="noreferrer noopener"
-                className="text-accent hover:underline"
+                className="text-action hover:underline"
               >
                 Source
               </a>

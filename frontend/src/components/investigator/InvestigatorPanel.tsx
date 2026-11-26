@@ -65,8 +65,9 @@ export function InvestigatorPanel() {
   };
 
   return (
-    <div className="flex h-full">
-      <div className="w-[360px] border-r border-border">
+    // Stacked in the narrow right panel; side by side when wide (container query).
+    <div className="@container flex h-full flex-col overflow-y-auto @3xl:flex-row @3xl:overflow-hidden">
+      <div className="shrink-0 border-b border-border @3xl:w-[360px] @3xl:border-r @3xl:border-b-0">
         <InvestigatorControls
           run={activeRun}
           disabled={isLoading}
@@ -107,7 +108,7 @@ export function InvestigatorPanel() {
           )}
         </div>
       </div>
-      <div className="flex-1 min-w-0">
+      <div className="min-h-[240px] min-w-0 flex-1">
         <InvestigatorStepLog
           steps={steps}
           disabled={isLoading}

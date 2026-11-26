@@ -97,7 +97,7 @@ export function MyProjectsPage() {
           <h1 className="text-xl font-semibold text-text">Projects</h1>
           <button
             onClick={() => setShowCreate(!showCreate)}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-sm bg-accent text-white rounded hover:bg-accent-hover"
+            className="flex items-center gap-1.5 px-3 py-1.5 text-sm bg-action text-bg rounded hover:bg-action-hover"
           >
             <Plus size={14} />
             New Project
@@ -117,20 +117,20 @@ export function MyProjectsPage() {
                 onChange={(e) => setNewName(e.target.value)}
                 required
                 autoFocus
-                className="px-3 py-2 text-sm bg-bg border border-border rounded text-text focus:outline-none focus:border-accent"
+                className="px-3 py-2 text-sm bg-bg border border-border rounded text-text focus:outline-none focus:border-action"
               />
               <textarea
                 placeholder="Description (optional)"
                 value={newDesc}
                 onChange={(e) => setNewDesc(e.target.value)}
                 rows={2}
-                className="px-3 py-2 text-sm bg-bg border border-border rounded text-text focus:outline-none focus:border-accent resize-none"
+                className="px-3 py-2 text-sm bg-bg border border-border rounded text-text focus:outline-none focus:border-action resize-none"
               />
               <div className="flex items-center gap-2">
                 <button
                   type="submit"
                   disabled={creating || !newName.trim()}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-sm bg-accent text-white rounded hover:bg-accent-hover disabled:opacity-50"
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-sm bg-action text-bg rounded hover:bg-action-hover disabled:opacity-50"
                 >
                   {creating && <Loader2 size={14} className="animate-spin" />}
                   Create
@@ -149,14 +149,14 @@ export function MyProjectsPage() {
 
         {loading ? (
           <div className="flex items-center justify-center py-16">
-            <Loader2 size={24} className="animate-spin text-accent" />
+            <Loader2 size={24} className="animate-spin text-action" />
           </div>
         ) : error ? (
           <div className="flex flex-col items-center py-16 gap-3">
             <p className="text-sm text-danger">{error}</p>
             <button
               onClick={() => void fetchProjects()}
-              className="px-3 py-1.5 text-xs bg-accent text-white rounded hover:bg-accent-hover"
+              className="px-3 py-1.5 text-xs bg-action text-bg rounded hover:bg-action-hover"
             >
               Retry
             </button>
@@ -170,7 +170,7 @@ export function MyProjectsPage() {
             {projects.map((p) => (
               <div
                 key={p.id}
-                className="group flex flex-col p-4 bg-surface border border-border rounded-lg hover:border-accent/50 cursor-pointer transition-colors"
+                className="group flex flex-col p-4 bg-surface border border-border rounded-lg hover:border-action/50 cursor-pointer transition-colors"
                 onClick={() => navigate(`/projects/${p.id}`)}
               >
                 <div className="flex items-start justify-between mb-2">

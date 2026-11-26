@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router";
 import {
   Hash,
   Info,
@@ -39,7 +38,6 @@ const ENTITY_VALUE_PLACEHOLDERS: Partial<Record<EntityType, string>> = {
 };
 
 export function EntityPalette() {
-  const appVersion = __APP_VERSION__;
   const [search, setSearch] = useState("");
   const [adding, setAdding] = useState<EntityType | null>(null);
   const [infoType, setInfoType] = useState<EntityType | null>(null);
@@ -172,7 +170,7 @@ export function EntityPalette() {
             placeholder="Search types..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full pl-7 pr-2 py-1.5 text-sm bg-surface border border-border rounded text-text placeholder:text-text-muted focus:outline-none focus:border-accent"
+            className="w-full pl-7 pr-2 py-1.5 text-sm bg-surface border border-border rounded text-text placeholder:text-text-muted focus:outline-none focus:border-action"
           />
         </div>
       </div>
@@ -190,7 +188,7 @@ export function EntityPalette() {
             }}
             onKeyDown={(e) => e.key === "Enter" && handleAdd()}
             autoFocus
-            className="w-full px-2 py-1.5 text-sm bg-bg border border-border rounded text-text placeholder:text-text-muted focus:outline-none focus:border-accent mb-2"
+            className="w-full px-2 py-1.5 text-sm bg-bg border border-border rounded text-text placeholder:text-text-muted focus:outline-none focus:border-action mb-2"
           />
           {isLocationMode && (
             <div className="mb-2 rounded border border-border bg-bg/60">
@@ -229,7 +227,7 @@ export function EntityPalette() {
           <div className="flex gap-1.5">
             <button
               onClick={handleAdd}
-              className="flex-1 px-2 py-1 text-xs bg-accent text-white rounded hover:bg-accent-hover"
+              className="flex-1 px-2 py-1 text-xs bg-action text-bg rounded hover:bg-action-hover"
             >
               Add
             </button>
@@ -304,27 +302,6 @@ export function EntityPalette() {
         onClose={() => setInfoType(null)}
       />
 
-      <div className="sticky bottom-0 border-t border-border bg-surface/95 px-3 py-2 backdrop-blur-sm">
-        <div className="flex items-center justify-between text-[10px] text-text-muted">
-          <Link
-            to="/"
-            className="text-xs font-semibold text-text hover:text-accent transition-colors"
-          >
-            OpenGraph Intel
-          </Link>
-          <div className="flex items-center gap-2">
-            <span className="rounded border border-warning/30 bg-warning/15 px-1.5 py-0.5 font-semibold uppercase tracking-wider text-warning">
-              Beta
-            </span>
-            <span
-              className="rounded border border-border px-1.5 py-0.5 font-medium"
-              title="Frontend version"
-            >
-              v{appVersion}
-            </span>
-          </div>
-        </div>
-      </div>
     </div>
   );
 }

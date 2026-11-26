@@ -122,7 +122,7 @@ export function ApiKeySettings({ open, onClose, initialService = null }: ApiKeyS
       <div className="w-full max-w-md bg-surface border border-border rounded-lg shadow-xl">
         <div className="flex items-center justify-between px-4 py-3 border-b border-border">
           <div className="flex items-center gap-2">
-            <Key size={16} className="text-accent" />
+            <Key size={16} className="text-action" />
             <h2 className="text-sm font-semibold text-text">API Keys</h2>
           </div>
           <button onClick={onClose} className="text-text-muted hover:text-text">
@@ -185,7 +185,7 @@ export function ApiKeySettings({ open, onClose, initialService = null }: ApiKeyS
             <button
               type="submit"
               disabled={!canAddKey}
-              className="flex items-center gap-1 px-3 py-1.5 text-sm bg-accent text-white rounded hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex items-center gap-1 px-3 py-1.5 text-sm bg-action text-bg rounded hover:bg-action-hover disabled:cursor-not-allowed disabled:opacity-50"
               title={duplicateService ? "API key already configured" : "Add API key"}
             >
               <Plus size={14} />

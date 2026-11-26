@@ -1,192 +1,114 @@
-import { useState } from "react";
-import { Panel, Group, Separator } from "react-resizable-panels";
+import { lazy, Suspense } from "react";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { GraphCanvas } from "./GraphCanvas";
-import { EntityPalette } from "./EntityPalette";
-import { EntityInspector } from "./EntityInspector";
-import { TransformPanel } from "./TransformPanel";
-import { AnalysisPanel } from "./AnalysisPanel";
-import { Toolbar } from "./Toolbar";
-import { RightToolbar } from "./RightToolbar";
+import { GraphDock } from "./GraphDock";
 import { ContextMenu } from "./ContextMenu";
 import { CreateConnectionDialog } from "./CreateConnectionDialog";
 import { SearchBar } from "./SearchBar";
-import { FilterPanel } from "./FilterPanel";
 import { TableView } from "./TableView";
-import { EventingPanel } from "./EventingPanel";
 import { TimelinePanel } from "./TimelinePanel";
-import { MapView } from "./MapView";
-import { InvestigatorPanel } from "./investigator/InvestigatorPanel";
+import { AppHeader } from "./shell/AppHeader";
+import { LeftSidebar } from "./shell/LeftSidebar";
+import { RightPanel } from "./shell/RightPanel";
+import { CommandPalette } from "./shell/CommandPalette";
+import { GlobalDialogs } from "./shell/GlobalDialogs";
+import { GraphEmptyState, TreeViewPlaceholder } from "./shell/EmptyStates";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { useGraphStore } from "../stores/graphStore";
+import { useUIStore } from "../stores/uiStore";
 
-type BottomTab =
-  | "transforms"
-  | "analysis"
-  | "events"
-  | "timeline"
-  | "investigator";
+// MapLibre is heavy: load it only when the map view is opened.
+const MapView = lazy(() => import("./MapView").then((m) => ({ default: m.MapView })));
 
+/** Graph canvas + its floating dock + in-graph find (Ctrl+F). */
+function GraphStage() {
+  const isEmpty = useGraphStore((s) => s.entities.size === 0 && !s.loading);
+  return (
+    <div className="relative h-full w-full">
+      <GraphCanvas />
+      {isEmpty && <GraphEmptyState />}
+      <SearchBar />
+      <GraphDock />
+    </div>
+  );
+}
+
+/** The active center view. Keys 1–4 / header toggle switch it. */
+function CenterStage() {
+  const centerView = useGraphStore((s) => s.centerView);
+
+  switch (centerView) {
+    case "map":
+      return (
+        <Suspense fallback={<div className="h-full w-full bg-background" />}>
+          <MapView />
+        </Suspense>
+      );
+    case "timeline":
+      // Step 3: the existing OGI bucket timeline above a time-filtered graph.
+      // Step 4 replaces the strip with a brush.
+      return (
+        <div className="flex h-full flex-col">
+          <div className="h-[250px] shrink-0 border-b border-border bg-card">
+            <TimelinePanel />
+          </div>
+          <div className="min-h-0 flex-1">
+            <GraphStage />
+          </div>
+        </div>
+      );
+    case "tree":
+      return <TreeViewPlaceholder />;
+    case "table":
+      return <TableView />;
+    default:
+      return <GraphStage />;
+  }
+}
+
+/**
+ * App shell: thin header, then three resizable columns
+ * (sidebar · active view · inspector/agent). Side columns collapse.
+ */
 export function Layout() {
   useKeyboardShortcuts();
-  const {
-    centerView,
-    entities,
-    edges,
-    selectedNodeIds,
-    nodeOverlay,
-    setNodeOverlay,
-    setAnalysisResults,
-  } = useGraphStore();
-  const [bottomTab, setBottomTab] = useState<BottomTab>("transforms");
-
-  const hasAnalysisOverlay = nodeOverlay?.type.startsWith("analysis");
+  const leftOpen = useUIStore((s) => s.leftOpen);
+  const rightOpen = useUIStore((s) => s.rightOpen);
 
   return (
-    <div className="flex flex-col h-screen w-screen bg-bg">
-      <Toolbar />
-      <Group orientation="horizontal" className="flex-1">
-        {/* Left sidebar: Entity Palette */}
-                  <>
-            <Panel defaultSize={14} minSize={2}>
-              <div className="h-full bg-surface border-r border-border overflow-hidden">
-                <EntityPalette />
-              </div>
-            </Panel>
-
-            <Separator className="w-1 bg-border hover:bg-accent transition-colors cursor-col-resize" />
-          </>
-
-        {/* Center: Graph + Bottom panel */}
-        <Panel defaultSize={76} minSize={30}>
-          <Group orientation="vertical">
-            <Panel defaultSize={65} minSize={30}>
-              <div className="relative w-full h-full">
-                {centerView === "graph" && <GraphCanvas />}
-                {centerView === "table" && <TableView />}
-                {centerView === "map" && <MapView />}
-                <SearchBar />
-                {centerView === "graph" && <FilterPanel mode="overlay" />}
-              </div>
-            </Panel>
-
+    <TooltipProvider delayDuration={400}>
+      <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
+        <AppHeader />
+        <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
+          {leftOpen && (
             <>
-              <Separator className="h-1 bg-border hover:bg-accent transition-colors cursor-row-resize" />
-
-              <Panel defaultSize={35} minSize={15}>
-                <div className="h-full bg-surface border-t border-border overflow-hidden flex flex-col">
-                  {/* Bottom panel tabs */}
-                  <div className="flex items-center justify-between border-b border-border pr-2">
-                    <div className="flex">
-                                              <>
-                          <button
-                            onClick={() => setBottomTab("transforms")}
-                            className={`px-3 py-1.5 text-xs font-medium transition-colors ${
-                              bottomTab === "transforms"
-                                ? "text-text border-b-2 border-accent"
-                                : "text-text-muted hover:text-text"
-                            }`}
-                          >
-                            Transforms
-                          </button>
-                          <button
-                            onClick={() => setBottomTab("analysis")}
-                            className={`px-3 py-1.5 text-xs font-medium transition-colors ${
-                              bottomTab === "analysis"
-                                ? "text-text border-b-2 border-accent"
-                                : "text-text-muted hover:text-text"
-                            }`}
-                          >
-                            Analysis
-                          </button>
-                          <button
-                            onClick={() => setBottomTab("investigator")}
-                            className={`px-3 py-1.5 text-xs font-medium transition-colors ${
-                              bottomTab === "investigator"
-                                ? "text-text border-b-2 border-accent"
-                                : "text-text-muted hover:text-text"
-                            }`}
-                          >
-                            AI Investigator
-                          </button>
-                        </>
-                      <button
-                        onClick={() => setBottomTab("events")}
-                        className={`px-3 py-1.5 text-xs font-medium transition-colors ${
-                          bottomTab === "events"
-                            ? "text-text border-b-2 border-accent"
-                            : "text-text-muted hover:text-text"
-                        }`}
-                      >
-                        Events
-                      </button>
-                      <button
-                        onClick={() => setBottomTab("timeline")}
-                        className={`px-3 py-1.5 text-xs font-medium transition-colors ${
-                          bottomTab === "timeline"
-                            ? "text-text border-b-2 border-accent"
-                            : "text-text-muted hover:text-text"
-                        }`}
-                      >
-                        Timeline
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <span className="text-[10px] text-text-muted">
-                        {entities.size} entities, {edges.size} edges
-                      </span>
-                      {selectedNodeIds.size > 0 && (
-                        <span className="text-[10px] text-accent">
-                          {selectedNodeIds.size} selected
-                        </span>
-                      )}
-                      {hasAnalysisOverlay && (
-                        <button
-                          onClick={() => {
-                            setNodeOverlay(null);
-                            setAnalysisResults(null);
-                          }}
-                          className="px-2 py-1 text-[10px] text-text-muted border border-border rounded hover:bg-surface-hover transition-colors"
-                        >
-                          Reset View
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex-1 overflow-hidden">
-                    {bottomTab === "transforms" && (
-                      <TransformPanel />
-                    )}
-                    {bottomTab === "analysis" && <AnalysisPanel />}
-                    {bottomTab === "investigator" && (
-                      <InvestigatorPanel />
-                    )}
-                    {bottomTab === "events" && <EventingPanel />}
-                    {bottomTab === "timeline" && <TimelinePanel />}
-                  </div>
-                </div>
-              </Panel>
+              <ResizablePanel id="left" defaultSize="248px" minSize="200px" maxSize="400px">
+                <LeftSidebar />
+              </ResizablePanel>
+              <ResizableHandle />
             </>
-          </Group>
-        </Panel>
+          )}
+          <ResizablePanel id="center" minSize="30%">
+            <main className="relative h-full w-full overflow-hidden" aria-label="View">
+              <CenterStage />
+            </main>
+          </ResizablePanel>
+          {rightOpen && (
+            <>
+              <ResizableHandle />
+              <ResizablePanel id="right" defaultSize="340px" minSize="280px" maxSize="560px">
+                <RightPanel />
+              </ResizablePanel>
+            </>
+          )}
+        </ResizablePanelGroup>
 
-        <Separator className="w-1 bg-border hover:bg-accent transition-colors cursor-col-resize" />
-
-        {/* Right sidebar: Entity Inspector */}
-        <Panel defaultSize={10} minSize={12}>
-          <div className="h-full bg-surface border-l border-border overflow-hidden">
-            <EntityInspector />
-          </div>
-        </Panel>
-
-        <Separator className="w-px bg-border" />
-
-        <div className="w-10 shrink-0 border-l border-border">
-          <RightToolbar />
-        </div>
-      </Group>
-
-      <ContextMenu />
-      <CreateConnectionDialog />
-    </div>
+        <CommandPalette />
+        <GlobalDialogs />
+        <ContextMenu />
+        <CreateConnectionDialog />
+      </div>
+    </TooltipProvider>
   );
 }

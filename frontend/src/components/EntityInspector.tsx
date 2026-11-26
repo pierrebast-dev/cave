@@ -192,7 +192,7 @@ export function EntityInspector() {
         <div className="p-3 border-b border-border">
           <div className="flex items-center justify-between mb-2">
             <div className="flex items-center gap-2">
-              <Link2 size={12} className="text-accent" />
+              <Link2 size={12} className="text-action" />
               <span className="text-xs text-text-muted">Edge</span>
             </div>
                           <button
@@ -219,7 +219,7 @@ export function EntityInspector() {
             type="text"
             value={edgeLabel}
             onChange={(e) => setEdgeLabel(e.target.value)}
-            className="w-full px-2 py-1 text-xs bg-bg border border-border rounded text-text focus:outline-none focus:border-accent disabled:opacity-70"
+            className="w-full px-2 py-1 text-xs bg-bg border border-border rounded text-text focus:outline-none focus:border-action disabled:opacity-70"
           />
         </div>
 
@@ -230,7 +230,7 @@ export function EntityInspector() {
             min={1}
             value={edgeWeight}
             onChange={(e) => setEdgeWeight(e.target.value)}
-            className="w-full px-2 py-1 text-xs bg-bg border border-border rounded text-text focus:outline-none focus:border-accent disabled:opacity-70"
+            className="w-full px-2 py-1 text-xs bg-bg border border-border rounded text-text focus:outline-none focus:border-action disabled:opacity-70"
           />
         </div>
 
@@ -262,7 +262,7 @@ export function EntityInspector() {
                 placeholder="Key"
                 value={edgePropKey}
                 onChange={(e) => setEdgePropKey(e.target.value)}
-                className="flex-1 px-1.5 py-1 text-[10px] bg-bg border border-border rounded text-text focus:outline-none focus:border-accent"
+                className="flex-1 px-1.5 py-1 text-[10px] bg-bg border border-border rounded text-text focus:outline-none focus:border-action"
               />
               <input
                 type="text"
@@ -270,11 +270,11 @@ export function EntityInspector() {
                 value={edgePropVal}
                 onChange={(e) => setEdgePropVal(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && addEdgeProperty()}
-                className="flex-1 px-1.5 py-1 text-[10px] bg-bg border border-border rounded text-text focus:outline-none focus:border-accent"
+                className="flex-1 px-1.5 py-1 text-[10px] bg-bg border border-border rounded text-text focus:outline-none focus:border-action"
               />
               <button
                 onClick={addEdgeProperty}
-                className="px-1.5 py-1 text-[10px] bg-accent text-white rounded hover:bg-accent-hover"
+                className="px-1.5 py-1 text-[10px] bg-action text-bg rounded hover:bg-action-hover"
               >
                 Add
               </button>
@@ -285,7 +285,7 @@ export function EntityInspector() {
             <button
               onClick={handleSaveEdge}
               disabled={savingEdge}
-              className="w-full flex items-center justify-center gap-1 px-2 py-1.5 text-xs bg-accent text-white rounded hover:bg-accent-hover disabled:opacity-50"
+              className="w-full flex items-center justify-center gap-1 px-2 py-1.5 text-xs bg-action text-bg rounded hover:bg-action-hover disabled:opacity-50"
             >
               {savingEdge ? <Loader2 size={12} className="animate-spin" /> : <Save size={12} />}
               Save Edge
@@ -378,7 +378,7 @@ export function EntityInspector() {
               placeholder="Key"
               value={newPropKey}
               onChange={(e) => setNewPropKey(e.target.value)}
-              className="flex-1 px-1.5 py-1 text-[10px] bg-bg border border-border rounded text-text focus:outline-none focus:border-accent"
+              className="flex-1 px-1.5 py-1 text-[10px] bg-bg border border-border rounded text-text focus:outline-none focus:border-action"
             />
             <input
               type="text"
@@ -386,11 +386,11 @@ export function EntityInspector() {
               value={newPropVal}
               onChange={(e) => setNewPropVal(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && handleAddEntityProperty()}
-              className="flex-1 px-1.5 py-1 text-[10px] bg-bg border border-border rounded text-text focus:outline-none focus:border-accent"
+              className="flex-1 px-1.5 py-1 text-[10px] bg-bg border border-border rounded text-text focus:outline-none focus:border-action"
             />
             <button
               onClick={handleAddEntityProperty}
-              className="px-1.5 py-1 text-[10px] bg-accent text-white rounded hover:bg-accent-hover"
+              className="px-1.5 py-1 text-[10px] bg-action text-bg rounded hover:bg-action-hover"
             >
               Add
             </button>
@@ -399,7 +399,7 @@ export function EntityInspector() {
         {Object.keys(entity.properties).length === 0 && !showAddProp && (
           <button
             onClick={() => setShowAddProp(true)}
-            className="text-[10px] text-text-muted hover:text-accent cursor-pointer"
+            className="text-[10px] text-text-muted hover:text-action cursor-pointer"
           >
             + Add a property
           </button>
@@ -440,7 +440,7 @@ export function EntityInspector() {
                 updateEntity({ tags: [...entity.tags, tag] });
                 setNewTag("");
               }}
-              className="flex-1 px-1.5 py-1 text-[10px] bg-bg border border-border rounded text-text focus:outline-none focus:border-accent"
+              className="flex-1 px-1.5 py-1 text-[10px] bg-bg border border-border rounded text-text focus:outline-none focus:border-action"
             />
           </div>
       </div>
@@ -457,7 +457,7 @@ export function EntityInspector() {
             }}
             autoFocus
             rows={5}
-            className="w-full px-2 py-1 text-xs bg-bg border border-border rounded text-text focus:outline-none focus:border-accent resize-y min-h-[60px]"
+            className="w-full px-2 py-1 text-xs bg-bg border border-border rounded text-text focus:outline-none focus:border-action resize-y min-h-[60px]"
           />
         ) : (
           <p
@@ -487,7 +487,7 @@ export function EntityInspector() {
                   onClick={() => selectEdge(item.id)}
                   className="w-full text-left text-xs text-text-muted hover:text-text"
                 >
-                  <span className="text-accent">{item.label || "linked"}</span>
+                  <span className="text-action">{item.label || "linked"}</span>
                   {" -> "}
                   <span className="text-text">{other?.value ?? otherId}</span>
                 </button>
@@ -509,9 +509,9 @@ export function EntityInspector() {
                 className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs text-text hover:bg-surface-hover disabled:opacity-50"
               >
                 {runningTransform === t.name ? (
-                  <Loader2 size={12} className="animate-spin text-accent shrink-0" />
+                  <Loader2 size={12} className="animate-spin text-action shrink-0" />
                 ) : (
-                  <Play size={12} className="text-accent shrink-0" />
+                  <Play size={12} className="text-action shrink-0" />
                 )}
                 <div className="text-left">
                   <p>{t.display_name}</p>

@@ -28,7 +28,8 @@ export const DEFAULT_FILTER_STATE: GraphFilterState = {
   hideFiltered: true,
 };
 
-type CenterView = "graph" | "table" | "map";
+/** Main views. "table" is reachable from the command palette only. */
+export type CenterView = "graph" | "map" | "timeline" | "tree" | "table";
 export type SelectionMode = "replace" | "add" | "toggle";
 
 interface NodePositions {

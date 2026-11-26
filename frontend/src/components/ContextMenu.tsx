@@ -438,9 +438,9 @@ export function ContextMenu() {
                     className={`${itemClass} disabled:opacity-50`}
                   >
                     {runningTransform === t.name ? (
-                      <Loader2 size={12} className="animate-spin text-accent" />
+                      <Loader2 size={12} className="animate-spin text-action" />
                     ) : (
-                      <Play size={12} className="text-accent shrink-0" />
+                      <Play size={12} className="text-action shrink-0" />
                     )}
                     {t.display_name}
                   </button>
@@ -450,7 +450,7 @@ export function ContextMenu() {
                   onClick={() => setShowTransforms(true)}
                   className={itemClass}
                 >
-                  <Play size={12} className="text-accent shrink-0" />
+                  <Play size={12} className="text-action shrink-0" />
                   Run Transform...
                 </button>
               )}

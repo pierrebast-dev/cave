@@ -91,7 +91,7 @@ export function TableView() {
                   key={entity.id}
                   onClick={(e) => selectNode(entity.id, e.ctrlKey || e.metaKey || e.shiftKey ? "toggle" : "replace")}
                   className={`cursor-pointer border-b border-border/60 ${
-                    selected ? "bg-accent/10" : "hover:bg-surface-hover/40"
+                    selected ? "bg-action/10" : "hover:bg-surface-hover/40"
                   }`}
                 >
                   <td className="px-2 py-1.5 text-xs text-text">{entity.type}</td>

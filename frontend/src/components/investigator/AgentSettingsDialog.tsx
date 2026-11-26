@@ -193,7 +193,7 @@ export function AgentSettingsDialog({
       <div className="w-full max-w-xl rounded-lg border border-border bg-surface shadow-xl">
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <div className="flex items-center gap-2">
-            <Sparkles size={16} className="text-accent" />
+            <Sparkles size={16} className="text-action" />
             <h2 className="text-sm font-semibold text-text">
               AI Investigator Settings
             </h2>
@@ -230,7 +230,7 @@ export function AgentSettingsDialog({
                   }}
                   className={`rounded border p-3 text-left transition-colors ${
                     active
-                      ? "border-accent bg-accent/10"
+                      ? "border-action bg-action/10"
                       : "border-border bg-bg hover:bg-surface-hover"
                   }`}
                 >
@@ -269,7 +269,7 @@ export function AgentSettingsDialog({
                 setTestMessage(null);
                 setTestOk(null);
               }}
-              className="w-full rounded border border-border bg-bg px-3 py-2 text-sm text-text outline-none focus:border-accent"
+              className="w-full rounded border border-border bg-bg px-3 py-2 text-sm text-text outline-none focus:border-action"
             >
               <option value="">Custom model...</option>
               {availableModels.map((item) => (
@@ -293,7 +293,7 @@ export function AgentSettingsDialog({
                 setTestOk(null);
               }}
               placeholder={catalog?.default_model || providerMeta.defaultModel}
-              className="w-full rounded border border-border bg-bg px-3 py-2 text-sm text-text outline-none focus:border-accent"
+              className="w-full rounded border border-border bg-bg px-3 py-2 text-sm text-text outline-none focus:border-action"
             />
             <div className="text-[11px] text-text-muted">
               Use the dropdown for discovered models or type any provider model
@@ -332,7 +332,7 @@ export function AgentSettingsDialog({
                 </a>
                 <button
                   onClick={() => onOpenApiKeys(providerMeta.serviceName)}
-                  className="inline-flex items-center gap-1 rounded border border-accent/40 bg-accent/10 px-2 py-1 text-[11px] text-accent hover:bg-accent/15"
+                  className="inline-flex items-center gap-1 rounded border border-action/40 bg-action/10 px-2 py-1 text-[11px] text-action hover:bg-action/15"
                 >
                   <KeyRound size={12} />
                   Store Key
@@ -375,7 +375,7 @@ export function AgentSettingsDialog({
           <button
             onClick={testSettings}
             disabled={testing || !model.trim()}
-            className="rounded border border-accent/40 bg-accent/10 px-3 py-1.5 text-sm text-accent hover:bg-accent/15 disabled:opacity-50"
+            className="rounded border border-action/40 bg-action/10 px-3 py-1.5 text-sm text-action hover:bg-action/15 disabled:opacity-50"
           >
             {testing ? "Testing..." : "Test"}
           </button>
@@ -389,7 +389,7 @@ export function AgentSettingsDialog({
             <button
               onClick={save}
               disabled={saving || !model.trim()}
-              className="rounded bg-accent px-3 py-1.5 text-sm text-white hover:bg-accent-hover disabled:opacity-50"
+              className="rounded bg-action px-3 py-1.5 text-sm text-bg hover:bg-action-hover disabled:opacity-50"
             >
               Save
             </button>

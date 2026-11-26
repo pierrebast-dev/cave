@@ -127,7 +127,7 @@ export function CreateConnectionDialog() {
       <div className="w-full max-w-lg rounded-lg border border-border bg-surface shadow-xl">
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <div className="flex items-center gap-2">
-            <Link2 size={16} className="text-accent" />
+            <Link2 size={16} className="text-action" />
             <h2 className="text-sm font-semibold text-text">Create Connection</h2>
           </div>
           <button onClick={cancelConnectionDraft} className="text-text-muted hover:text-text">
@@ -161,7 +161,7 @@ export function CreateConnectionDialog() {
               type="text"
               value={label}
               onChange={(event) => setLabel(event.target.value)}
-              className="w-full rounded border border-border bg-bg px-3 py-2 text-sm text-text focus:outline-none focus:border-accent"
+              className="w-full rounded border border-border bg-bg px-3 py-2 text-sm text-text focus:outline-none focus:border-action"
               placeholder="Enter connection label"
             />
             {suggestions.length > 0 && (
@@ -187,7 +187,7 @@ export function CreateConnectionDialog() {
                 min={1}
                 value={weight}
                 onChange={(event) => setWeight(event.target.value)}
-                className="w-24 rounded border border-border bg-bg px-3 py-2 text-sm text-text focus:outline-none focus:border-accent"
+                className="w-24 rounded border border-border bg-bg px-3 py-2 text-sm text-text focus:outline-none focus:border-action"
               />
             </div>
             <label className="mt-5 flex items-center gap-2 text-sm text-text">
@@ -226,7 +226,7 @@ export function CreateConnectionDialog() {
                 value={propertyKey}
                 onChange={(event) => setPropertyKey(event.target.value)}
                 placeholder="Key"
-                className="rounded border border-border bg-bg px-3 py-2 text-sm text-text focus:outline-none focus:border-accent"
+                className="rounded border border-border bg-bg px-3 py-2 text-sm text-text focus:outline-none focus:border-action"
               />
               <input
                 type="text"
@@ -236,7 +236,7 @@ export function CreateConnectionDialog() {
                   if (event.key === "Enter") addProperty();
                 }}
                 placeholder="Value"
-                className="rounded border border-border bg-bg px-3 py-2 text-sm text-text focus:outline-none focus:border-accent"
+                className="rounded border border-border bg-bg px-3 py-2 text-sm text-text focus:outline-none focus:border-action"
               />
               <button
                 onClick={addProperty}
@@ -258,7 +258,7 @@ export function CreateConnectionDialog() {
           <button
             onClick={handleSubmit}
             disabled={saving}
-            className="rounded bg-accent px-3 py-1.5 text-sm text-white hover:bg-accent-hover disabled:opacity-60"
+            className="rounded bg-action px-3 py-1.5 text-sm text-bg hover:bg-action-hover disabled:opacity-60"
           >
             {saving ? "Creating..." : "Create Connection"}
           </button>

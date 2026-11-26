@@ -7,14 +7,16 @@ interface KeyboardShortcutsDialogProps {
 
 const SHORTCUTS = [
   { category: "General", items: [
+    { keys: ["Ctrl", "K"], description: "Search and actions" },
+    { keys: ["1", "–", "4"], description: "Graph / Map / Timeline / Tree" },
     { keys: ["Ctrl", "Z"], description: "Undo last action" },
     { keys: ["Ctrl", "Y"], description: "Redo last action" },
-    { keys: ["Ctrl", "F"], description: "Search entities" },
+    { keys: ["Ctrl", "F"], description: "Find in graph" },
     { keys: ["?"], description: "Open keyboard and mouse controls" },
-    { keys: ["Esc"], description: "Deselect / close panels" },
+    { keys: ["Esc"], description: "Deselect, then close panels" },
   ]},
   { category: "Graph", items: [
-    { keys: ["Del"], description: "Delete selected entity or edge" },
+    { keys: ["Del"], description: "Delete selection (asks first)" },
     { keys: ["+"], description: "Zoom in" },
     { keys: ["-"], description: "Zoom out" },
     { keys: ["0"], description: "Fit graph to screen" },
