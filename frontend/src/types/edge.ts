@@ -1,6 +1,8 @@
+import type { Provenance } from "./entity";
 import type { PropertyValue } from "./entity";
 
-export interface Edge {
+export interface Edge extends Provenance {
+  notes?: string;
   id: string;
   source_id: string;
   target_id: string;

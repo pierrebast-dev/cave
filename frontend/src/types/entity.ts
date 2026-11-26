@@ -82,7 +82,20 @@ export const ENTITY_TYPE_META: Record<EntityType, EntityTypeMeta> = {
   [EntityType.HTTPHeader]: { type: EntityType.HTTPHeader, icon: "file-code", color: "#8b5cf6", category: "Forensics" },
 };
 
-export interface Entity {
+/** Analyst/agent certainty (API-SPEC-v1 §1). */
+export type Confidence = "confirmed" | "probable" | "plausible" | "speculative";
+
+export const CONFIDENCE_LEVELS: Confidence[] = ["confirmed", "probable", "plausible", "speculative"];
+
+/** Provenance fields shared by entities and relationships. */
+export interface Provenance {
+  confidence?: Confidence;
+  source_url?: string;
+  accessed_at?: string | null;
+  source_ids?: string[];
+}
+
+export interface Entity extends Provenance {
   id: string;
   type: EntityType;
   value: string;

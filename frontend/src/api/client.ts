@@ -2,6 +2,7 @@ import type { Project, ProjectCreate, ProjectUpdate } from "../types/project";
 import type { Entity, EntityCreate, EntityUpdate, EntityTypeDocumentation, EntityTypeMeta } from "../types/entity";
 import type { Edge, EdgeCreate, EdgeUpdate } from "../types/edge";
 import type { GraphData } from "../types/graph";
+import type { Cluster, ClusterCreate, ClusterUpdate } from "../types/cluster";
 import type { TransformDocumentation, TransformInfo, TransformRun, TransformConfig, TransformSettingsResponse } from "../types/transform";
 import type { AuditLogEntry, LocationAggregate, ProjectEventsResponse } from "../types/eventing";
 import type { TimelineResponse } from "../types/timeline";
@@ -247,6 +248,27 @@ export const api = {
     delete: (projectId: string, edgeId: string) =>
       request<void>(`/projects/${projectId}/edges/${edgeId}`, {
         method: "DELETE",
+      }),
+  },
+
+  // Step 4 clusters (docs/STEP4-SPEC.md §1)
+  clusters: {
+    list: (projectId: string) => request<Cluster[]>(`/projects/${projectId}/clusters`),
+    create: (projectId: string, data: ClusterCreate) =>
+      request<Cluster>(`/projects/${projectId}/clusters`, { method: "POST", body: JSON.stringify(data) }),
+    update: (projectId: string, clusterId: string, data: ClusterUpdate) =>
+      request<Cluster>(`/projects/${projectId}/clusters/${clusterId}`, { method: "PATCH", body: JSON.stringify(data) }),
+    delete: (projectId: string, clusterId: string) =>
+      request<void>(`/projects/${projectId}/clusters/${clusterId}`, { method: "DELETE" }),
+    addMembers: (projectId: string, clusterId: string, entityIds: string[]) =>
+      request<Cluster>(`/projects/${projectId}/clusters/${clusterId}/members`, {
+        method: "POST",
+        body: JSON.stringify({ entity_ids: entityIds }),
+      }),
+    removeMembers: (projectId: string, clusterId: string, entityIds: string[]) =>
+      request<Cluster>(`/projects/${projectId}/clusters/${clusterId}/members`, {
+        method: "DELETE",
+        body: JSON.stringify({ entity_ids: entityIds }),
       }),
   },
 

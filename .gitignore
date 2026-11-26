@@ -70,3 +70,7 @@ plugins/*
 # Uploaded media / protected local storage
 media/
 backend/media/
+
+# Cave specs are part of the repo
+!docs/API-SPEC-v1.md
+!docs/STEP4-SPEC.md
