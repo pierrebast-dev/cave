@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends
 from ogi.api import (
     agent,
     agent_entities,
+    clusters,
     investigation_events,
     investigations,
     notes,
@@ -50,6 +51,9 @@ _http_router.include_router(relationships.router)
 _http_router.include_router(notes.router)
 _http_router.include_router(sources.router)
 _http_router.include_router(investigation_events.router)
+# Step 4: clusters, same handlers under both prefixes (docs/STEP4-SPEC.md §1).
+_http_router.include_router(clusters.router)
+_http_router.include_router(clusters.projects_router)
 
 api_router.include_router(_http_router)
 # The WebSocket checks ?token= itself (browsers cannot set headers on WS).

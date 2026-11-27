@@ -9,6 +9,7 @@ from sqlmodel import select
 
 from ogi.engine import analysis
 from ogi.engine.graph_engine import GraphEngine
+from ogi.models.cluster import Cluster
 from ogi.models.edge import Edge
 from ogi.models.entity import Entity
 from ogi.models.investigation import (
@@ -16,10 +17,10 @@ from ogi.models.investigation import (
     ConfidenceHistogram,
     ConfidenceSummary,
     HubItem,
-    InvestigationCounts,
     InvestigationRef,
     InvestigationSummary,
     RecentEntity,
+    SummaryCounts,
     TimelineSpan,
     ToVerifyItem,
 )
@@ -55,6 +56,7 @@ async def build_summary(session: AsyncSession, project: Project) -> Investigatio
     edges = list((await session.execute(select(Edge).where(Edge.project_id == pid))).scalars().all())
     notes = list((await session.execute(select(Note).where(Note.project_id == pid))).scalars().all())
     source_count = len((await session.execute(select(Source.id).where(Source.project_id == pid))).all())
+    cluster_count = len((await session.execute(select(Cluster.id).where(Cluster.project_id == pid))).all())
     events = list(
         (await session.execute(select(InvestigationEvent).where(InvestigationEvent.project_id == pid)))
         .scalars()
@@ -111,12 +113,13 @@ async def build_summary(session: AsyncSession, project: Project) -> Investigatio
 
     summary = InvestigationSummary(
         investigation=InvestigationRef(id=pid, name=project.name, description=project.description),
-        counts=InvestigationCounts(
+        counts=SummaryCounts(
             entities=len(entities),
             relationships=len(edges),
             notes=len(notes),
             sources=source_count,
             events=len(events),
+            clusters=cluster_count,
         ),
         entities_by_type=dict(sorted(Counter(e.type.value for e in entities).items(), key=lambda kv: -kv[1])),
         confidence=ConfidenceSummary(
@@ -150,7 +153,7 @@ def render_digest(
     lines += [
         "",
         f"**{c.entities} entities**, {c.relationships} relationships, {c.notes} notes, "
-        f"{c.sources} sources, {c.events} events.",
+        f"{c.sources} sources, {c.events} events, {c.clusters} clusters.",
     ]
     if summary.entities_by_type:
         lines.append("Types: " + ", ".join(f"{t} {n}" for t, n in summary.entities_by_type.items()))

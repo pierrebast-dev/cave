@@ -5,8 +5,9 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
+from ogi.models.cluster import ClusterRead, normalize_color, normalize_name
 from ogi.models.edge import Edge
 from ogi.models.entity import Entity, EntityType
 from ogi.models.investigation_event import InvestigationEventRead
@@ -30,6 +31,12 @@ class InvestigationCounts(BaseModel):
     notes: int = 0
     sources: int = 0
     events: int = 0
+
+
+class SummaryCounts(InvestigationCounts):
+    """Summary counts: investigation counts plus clusters (docs/STEP4-SPEC.md §1)."""
+
+    clusters: int = 0
 
 
 class InvestigationRead(BaseModel):
@@ -158,6 +165,32 @@ class BulkEvent(BaseModel):
     notes: str = ""
 
 
+class BulkCluster(BaseModel):
+    """A cluster matched by name (case-insensitive); members are merged into it."""
+
+    model_config = _BULK_ITEM_CONFIG
+
+    name: str = Field(min_length=1)
+    color: str | None = Field(default=None, description="#RRGGBB; default #8E8E93 on create")
+    collapsed: bool | None = None
+    notes: str | None = None
+    entities: list[str] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices("entities", "entity_ids"),
+        description="Entity refs from this payload or existing entity UUIDs",
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _check_name(cls, v: str) -> str:
+        return normalize_name(v)
+
+    @field_validator("color")
+    @classmethod
+    def _check_color(cls, v: str | None) -> str | None:
+        return None if v is None else normalize_color(v)
+
+
 BULK_EXAMPLE: dict[str, Any] = {
     "entities": [
         {
@@ -193,6 +226,9 @@ class BulkRequest(BaseModel):
     notes: list[BulkNote] = Field(default_factory=list)
     sources: list[BulkSource] = Field(default_factory=list)
     events: list[BulkEvent] = Field(default_factory=list)
+    clusters: list[BulkCluster] = Field(
+        default_factory=list, description="Matched by name (case-insensitive); members merged"
+    )
     merge: Literal["fill", "overwrite", "skip"] = Field(
         default="fill",
         description="fill = complete existing items; overwrite = given fields win; skip = leave existing untouched",
@@ -298,7 +334,7 @@ class InvestigationSummary(BaseModel):
             "examples": [
                 {
                     "investigation": {"id": "6f1c...", "name": "ACME leak", "description": ""},
-                    "counts": {"entities": 3, "relationships": 2, "notes": 1, "sources": 1, "events": 1},
+                    "counts": {"entities": 3, "relationships": 2, "notes": 1, "sources": 1, "events": 1, "clusters": 0},
                     "entities_by_type": {"Person": 1, "Organization": 1, "Domain": 1},
                     "confidence": {
                         "entities": {"confirmed": 0, "probable": 1, "plausible": 2, "speculative": 0},
@@ -317,7 +353,7 @@ class InvestigationSummary(BaseModel):
     )
 
     investigation: InvestigationRef
-    counts: InvestigationCounts
+    counts: SummaryCounts
     entities_by_type: dict[str, int] = Field(default_factory=dict)
     confidence: ConfidenceSummary = Field(default_factory=ConfidenceSummary)
     hubs: list[HubItem] = Field(default_factory=list)
@@ -343,3 +379,4 @@ class ExportDocument(BaseModel):
     notes: list[NoteRead] = Field(default_factory=list)
     sources: list[SourceRead] = Field(default_factory=list)
     events: list[InvestigationEventRead] = Field(default_factory=list)
+    clusters: list[ClusterRead] = Field(default_factory=list)

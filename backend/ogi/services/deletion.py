@@ -3,7 +3,7 @@
 The database also cascades (FKs ``ON DELETE CASCADE``; SQLite runs with
 ``PRAGMA foreign_keys=ON``), but doing it explicitly keeps behaviour identical
 on any backend and also cleans JSON id lists the database cannot see
-(event ``entity_ids``, entity/edge ``source_ids``).
+(event ``entity_ids``, entity/edge ``source_ids``, cluster ``entity_ids``).
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from ogi.models.edge import Edge
 from ogi.models.entity import Entity
 from ogi.models.investigation_event import InvestigationEvent
 from ogi.models.note import Note
+from ogi.services.clusters import unlink_entities
 
 
 async def delete_edges(session: AsyncSession, project_id: UUID, edge_ids: list[UUID], *, commit: bool = True) -> None:
@@ -67,6 +68,7 @@ async def delete_entities(session: AsyncSession, project_id: UUID, entity_ids: l
         if any(eid in ids for eid in event.entity_ids or []):
             event.entity_ids = [eid for eid in event.entity_ids if eid not in ids]
             session.add(event)
+    await unlink_entities(session, project_id, ids)
     await session.flush()
 
     for entity_id in ids:

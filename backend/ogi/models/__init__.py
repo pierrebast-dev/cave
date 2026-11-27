@@ -13,6 +13,7 @@ from .project import Project, ProjectCreate, ProjectUpdate
 from .provenance import Confidence
 from .note import Note, NoteAuthor, NoteCreate, NoteRead, NoteUpdate
 from .source import Source, SourceCreate, SourceRead, SourceUpdate
+from .cluster import Cluster, ClusterCreate, ClusterMembers, ClusterRead, ClusterUpdate
 from .investigation_event import (
     InvestigationEvent,
     InvestigationEventCreate,
@@ -83,6 +84,7 @@ __all__ = [
     "Confidence",
     "Note", "NoteAuthor", "NoteCreate", "NoteRead", "NoteUpdate",
     "Source", "SourceCreate", "SourceRead", "SourceUpdate",
+    "Cluster", "ClusterCreate", "ClusterMembers", "ClusterRead", "ClusterUpdate",
     "InvestigationEvent", "InvestigationEventCreate", "InvestigationEventRead",
     "InvestigationEventUpdate",
     "TransformDocumentation", "TransformResult", "TransformRun", "TransformInfo", "TransformStatus", "TransformJobMessage",

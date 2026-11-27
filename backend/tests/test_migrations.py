@@ -82,7 +82,7 @@ def test_sqlite_upgrade_downgrade_roundtrip_keeps_existing_rows(tmp_path) -> Non
     ]
     assert con.execute("SELECT confidence, notes, source_ids FROM edges").fetchall() == [("plausible", "", "[]")]
     tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert {"notes", "sources", "investigation_events"} <= tables
+    assert {"notes", "sources", "investigation_events", "clusters"} <= tables
     con.close()
 
     alembic("downgrade", "0001_initial")
@@ -92,6 +92,7 @@ def test_sqlite_upgrade_downgrade_roundtrip_keeps_existing_rows(tmp_path) -> Non
     assert con.execute("SELECT COUNT(*) FROM entities").fetchone() == (2,)
     tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert "notes" not in tables
+    assert "clusters" not in tables
     con.close()
 
 
@@ -131,7 +132,7 @@ def test_startup_upgrades_legacy_sqlite_file_without_alembic_version(tmp_path) -
     projects = con.execute("SELECT count(*) FROM projects").fetchone()[0]
     con.close()
     assert "confidence" in columns
-    assert version == "0002_agent_api"
+    assert version == "0003_clusters"
     assert projects == 1
 
 
@@ -147,5 +148,5 @@ def test_startup_stamps_new_sqlite_file_at_head(tmp_path) -> None:
     script = "import asyncio; from ogi.db import database as d; asyncio.run(d.init_db()); asyncio.run(d.close_db())"
     subprocess.run([sys.executable, "-c", script], cwd=backend, env=env, check=True, capture_output=True)
     con = sqlite3.connect(db_path)
-    assert con.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0002_agent_api"
+    assert con.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0003_clusters"
     con.close()

@@ -1,38 +1,23 @@
 import { lazy, Suspense } from "react";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { GraphCanvas } from "./GraphCanvas";
-import { GraphDock } from "./GraphDock";
 import { ContextMenu } from "./ContextMenu";
 import { CreateConnectionDialog } from "./CreateConnectionDialog";
-import { SearchBar } from "./SearchBar";
 import { TableView } from "./TableView";
-import { TimelinePanel } from "./TimelinePanel";
+import { GraphStage } from "./views/GraphStage";
+import { TimelineView } from "./views/TimelineView";
+import { TreeView } from "./views/TreeView";
 import { AppHeader } from "./shell/AppHeader";
 import { LeftSidebar } from "./shell/LeftSidebar";
 import { RightPanel } from "./shell/RightPanel";
 import { CommandPalette } from "./shell/CommandPalette";
 import { GlobalDialogs } from "./shell/GlobalDialogs";
-import { GraphEmptyState, TreeViewPlaceholder } from "./shell/EmptyStates";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { useGraphStore } from "../stores/graphStore";
 import { useUIStore } from "../stores/uiStore";
 
 // MapLibre is heavy: load it only when the map view is opened.
 const MapView = lazy(() => import("./MapView").then((m) => ({ default: m.MapView })));
-
-/** Graph canvas + its floating dock + in-graph find (Ctrl+F). */
-function GraphStage() {
-  const isEmpty = useGraphStore((s) => s.entities.size === 0 && !s.loading);
-  return (
-    <div className="relative h-full w-full">
-      <GraphCanvas />
-      {isEmpty && <GraphEmptyState />}
-      <SearchBar />
-      <GraphDock />
-    </div>
-  );
-}
 
 /** The active center view. Keys 1–4 / header toggle switch it. */
 function CenterStage() {
@@ -46,20 +31,10 @@ function CenterStage() {
         </Suspense>
       );
     case "timeline":
-      // Step 3: the existing OGI bucket timeline above a time-filtered graph.
-      // Step 4 replaces the strip with a brush.
-      return (
-        <div className="flex h-full flex-col">
-          <div className="h-[250px] shrink-0 border-b border-border bg-card">
-            <TimelinePanel />
-          </div>
-          <div className="min-h-0 flex-1">
-            <GraphStage />
-          </div>
-        </div>
-      );
+      // Brush strip on top, time-filtered graph below.
+      return <TimelineView />;
     case "tree":
-      return <TreeViewPlaceholder />;
+      return <TreeView />;
     case "table":
       return <TableView />;
     default:

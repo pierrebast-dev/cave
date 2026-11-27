@@ -1,4 +1,4 @@
-import { Bot, GanttChart, GitFork, Plus } from "lucide-react";
+import { Bot, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useUIStore } from "@/stores/uiStore";
 
@@ -50,27 +50,5 @@ export function GraphEmptyState() {
         }
       />
     </div>
-  );
-}
-
-/** Timeline view placeholder — the brush timeline lands in step 4. */
-export function TimelineViewPlaceholder() {
-  return (
-    <EmptyState
-      icon={GanttChart}
-      title="Timeline"
-      hint="The time-window view arrives in the next step."
-    />
-  );
-}
-
-/** Tree view placeholder — the genealogy layout lands in step 4. */
-export function TreeViewPlaceholder() {
-  return (
-    <EmptyState
-      icon={GitFork}
-      title="Tree"
-      hint="The family / organisation tree arrives in the next step."
-    />
   );
 }

@@ -18,6 +18,7 @@ import ogi.models.eventing  # noqa: F401
 import ogi.models.note  # noqa: F401
 import ogi.models.source  # noqa: F401
 import ogi.models.investigation_event  # noqa: F401
+import ogi.models.cluster  # noqa: F401
 import ogi.agent.models  # noqa: F401
 import ogi.agent.settings_models  # noqa: F401
 

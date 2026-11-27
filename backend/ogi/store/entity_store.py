@@ -8,6 +8,7 @@ from sqlmodel import delete, select
 
 from ogi.models import Entity, EntityCreate, EntityUpdate, EntityType
 from ogi.models.provenance import higher_confidence, utc
+from ogi.services.clusters import unlink_entities
 from ogi.services.provenance import ProvenanceService
 
 
@@ -173,6 +174,7 @@ class EntityStore:
         if not entity:
             return False
 
+        await unlink_entities(self.session, entity.project_id, [entity.id])
         await self.session.delete(entity)
         await self.session.commit()
         return True
@@ -190,6 +192,7 @@ class EntityStore:
         if not existing_ids:
             return []
 
+        await unlink_entities(self.session, project_id, existing_ids)
         await self.session.execute(
             delete(Entity).where(
                 Entity.project_id == project_id,

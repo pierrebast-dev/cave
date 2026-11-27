@@ -22,6 +22,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
+from ogi.models.cluster import DEFAULT_CLUSTER_COLOR, Cluster
 from ogi.models.edge import Edge
 from ogi.models.entity import Entity
 from ogi.models.investigation import (
@@ -46,12 +47,14 @@ from ogi.models.provenance import (
     utcnow,
 )
 from ogi.models.source import Source
+from ogi.services import clusters as cluster_svc
 from ogi.services.normalize import collapse_ws, normalize_label, normalize_url, normalize_value
 from ogi.services.provenance import ProvenanceService, add_source_id
 
 MAX_BULK_NOTES = 10000
 MAX_BULK_SOURCES = 10000
 MAX_BULK_EVENTS = 10000
+MAX_BULK_CLUSTERS = 1000
 
 MergeMode = str  # "fill" | "overwrite" | "skip"
 
@@ -195,6 +198,7 @@ class BulkService:
             ("notes", len(req.notes), MAX_BULK_NOTES),
             ("sources", len(req.sources), MAX_BULK_SOURCES),
             ("events", len(req.events), MAX_BULK_EVENTS),
+            ("clusters", len(req.clusters), MAX_BULK_CLUSTERS),
         )
         for name, count, limit in limits:
             if count > limit:
@@ -276,6 +280,17 @@ class BulkService:
                     err("event", i, f"unknown entity reference '{raw}'")
             if event.ends_at is not None and utc(event.ends_at) < utc(event.occurred_at):  # type: ignore[operator]
                 err("event", i, "ends_at is before occurred_at")
+
+        # Clusters (matched by name, case-insensitive; one entry per name per payload)
+        cluster_names: set[str] = set()
+        for i, cl in enumerate(req.clusters):
+            key = cluster_svc.name_key(cl.name)
+            if key in cluster_names:
+                err("cluster", i, f"duplicate cluster name '{cl.name}'")
+            cluster_names.add(key)
+            for raw in cl.entities:
+                if not entity_known(raw):
+                    err("cluster", i, f"unknown entity reference '{raw}'")
 
         if errors:
             raise BulkValidationError(errors)
@@ -451,6 +466,36 @@ class BulkService:
                 self._merge_event(existing, ev, entity_ids, merge)
                 self.session.add(existing)
 
+        # -- clusters (matched by name, members merged) ----------------
+        if req.clusters:
+            await self.session.flush()
+            all_clusters = await cluster_svc.list_clusters(self.session, project_id)
+            by_name = {cluster_svc.name_key(c.name): c for c in all_clusters}
+            for cl in req.clusters:
+                cluster = by_name.get(cluster_svc.name_key(cl.name))
+                if cluster is None:
+                    cluster = Cluster(
+                        project_id=project_id,
+                        name=cl.name,
+                        color=cl.color or DEFAULT_CLUSTER_COLOR,
+                        collapsed=bool(cl.collapsed),
+                        notes=cl.notes or "",
+                        entity_ids=[],
+                    )
+                    self.session.add(cluster)
+                    all_clusters.append(cluster)
+                    by_name[cluster_svc.name_key(cl.name)] = cluster
+                elif merge != "skip":
+                    self._merge_cluster(cluster, cl, merge)
+                    self.session.add(cluster)
+                await cluster_svc.add_members(
+                    self.session,
+                    project_id,
+                    cluster,
+                    [resolve_entity(raw) for raw in cl.entities],
+                    others=all_clusters,
+                )
+
         await self.session.flush()
 
         response = BulkResponse(
@@ -614,6 +659,23 @@ class BulkService:
             if rel.bidirectional:
                 edge.bidirectional = True
         return edge.model_dump() != before
+
+    @staticmethod
+    def _merge_cluster(cluster: Cluster, cl: Any, merge: MergeMode) -> None:
+        before = (cluster.color, cluster.collapsed, cluster.notes)
+        if merge == "overwrite":
+            if cl.color is not None:
+                cluster.color = cl.color
+            if cl.collapsed is not None:
+                cluster.collapsed = cl.collapsed
+            if cl.notes is not None:
+                cluster.notes = cl.notes
+        else:  # fill
+            if cl.color is not None and cluster.color == DEFAULT_CLUSTER_COLOR:
+                cluster.color = cl.color
+            cluster.notes = _append_text(cluster.notes, cl.notes or "")
+        if (cluster.color, cluster.collapsed, cluster.notes) != before:
+            cluster.updated_at = utcnow()
 
     @staticmethod
     def _merge_event(event: InvestigationEvent, ev: BulkEvent, entity_ids: list[UUID], merge: MergeMode) -> None:

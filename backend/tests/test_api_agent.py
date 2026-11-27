@@ -380,7 +380,7 @@ async def test_summary_hubs_components_to_verify_and_digest(client: AsyncClient)
 
     s = (await client.get(f"{API}/investigations/{iid}/summary")).json()
     assert s["investigation"]["name"] == "Summary case"
-    assert s["counts"] == {"entities": 8, "relationships": 5, "notes": 1, "sources": 1, "events": 2}
+    assert s["counts"] == {"entities": 8, "relationships": 5, "notes": 1, "sources": 1, "events": 2, "clusters": 0}
     assert s["entities_by_type"] == {"Person": 4, "Domain": 2, "Organization": 1, "Hash": 1}
     assert s["confidence"]["entities"] == {"confirmed": 2, "probable": 2, "plausible": 2, "speculative": 2}
     assert s["confidence"]["relationships"] == {"confirmed": 1, "probable": 0, "plausible": 4, "speculative": 0}
