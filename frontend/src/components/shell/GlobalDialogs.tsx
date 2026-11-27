@@ -12,6 +12,7 @@ import {
 import { ApiKeySettings } from "@/components/ApiKeySettings";
 import { ExportImportDialog } from "@/components/ExportImportDialog";
 import { KeyboardShortcutsDialog } from "@/components/KeyboardShortcutsDialog";
+import { ClusterDialogs } from "@/components/shell/ClusterPanel";
 import { useGraphStore } from "@/stores/graphStore";
 import { useProjectStore } from "@/stores/projectStore";
 import { useUIStore } from "@/stores/uiStore";
@@ -66,6 +67,7 @@ export function GlobalDialogs() {
   return (
     <>
       <DeleteConfirmDialog />
+      <ClusterDialogs />
       <KeyboardShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       <ExportImportDialog open={exportImportOpen} onClose={() => setExportImportOpen(false)} />
       <ApiKeySettings open={apiKeysOpen} onClose={() => setApiKeysOpen(false)} />

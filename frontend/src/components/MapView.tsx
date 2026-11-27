@@ -7,8 +7,7 @@ import type { FeatureCollection } from "geojson";
 import "maplibre-gl/dist/maplibre-gl.css";
 
 import { api } from "../api/client";
-import { basemapLayerId, defaultBasemap, getBasemapOptions, type Basemap } from "../lib/basemaps";
-import { getEnv } from "../lib/env";
+import { basemapLayerId, baseStyleUrl, defaultBasemap, getBasemapOptions, type Basemap } from "../lib/basemaps";
 import { useProjectStore } from "../stores/projectStore";
 import { useGraphStore } from "../stores/graphStore";
 import { APP_THEME } from "../lib/graphTheme";
@@ -23,10 +22,31 @@ const ADD_LOCATION_CURSOR =
 // maplibre-gl 6 can't find its worker inside a bundle, so Vite emits it and we pass the URL.
 maplibregl.setWorkerUrl(maplibreWorkerUrl);
 
-const BASEMAP_OPTIONS = getBasemapOptions(getEnv("VITE_CARTO_API_KEY"));
+const BASEMAP_OPTIONS = getBasemapOptions();
+
+/** Map palette (docs/STEP4-SPEC.md §3 › Map): white markers, grey clusters, colour only for selection. */
+const MARKER = "#F5F5F7";
+const MARKER_STROKE = "#0A0A0B";
+const SELECTED = "#8AB4F8";
+const CLUSTER_FILL = "#636366";
+const ROUTE = "#8E8E93";
+
+/** Raster basemaps sit on top of the vector style's layers but under the data layers. */
+function addRasterBasemaps(map: MapLibreMap, visible: Basemap): void {
+  for (const option of BASEMAP_OPTIONS) {
+    if (option.kind !== "raster") continue;
+    const id = basemapLayerId(option.id);
+    if (!map.getSource(id)) map.addSource(id, option.source);
+    if (!map.getLayer(id)) {
+      // Added on load, before the data layers, so it always stays under them.
+      map.addLayer({ id, type: "raster", source: id, layout: { visibility: option.id === visible ? "visible" : "none" } });
+    }
+  }
+}
 
 function showBasemap(map: MapLibreMap, basemap: Basemap): void {
   BASEMAP_OPTIONS.forEach((option) => {
+    if (option.kind !== "raster") return;
     const layerId = basemapLayerId(option.id);
     if (map.getLayer(layerId)) {
       map.setLayoutProperty(layerId, "visibility", option.id === basemap ? "visible" : "none");
@@ -130,23 +150,16 @@ export function MapView() {
 
     const map = new maplibregl.Map({
       container: mapContainerRef.current,
-      style: {
-        version: 8,
-        sources: Object.fromEntries(BASEMAP_OPTIONS.map((option) => [basemapLayerId(option.id), option.source])),
-        layers: BASEMAP_OPTIONS.map((option) => ({
-          id: basemapLayerId(option.id),
-          type: "raster" as const,
-          source: basemapLayerId(option.id),
-          layout: { visibility: option.id === basemapRef.current ? ("visible" as const) : ("none" as const) },
-        })),
-      },
+      style: baseStyleUrl(BASEMAP_OPTIONS),
       center: [8.5417, 47.3769],
       zoom: 2,
+      attributionControl: { compact: true },
     });
 
     map.addControl(new maplibregl.NavigationControl({ showCompass: true }), "top-right");
 
     map.on("load", () => {
+      addRasterBasemaps(map, basemapRef.current);
       map.addSource(ROUTE_SOURCE_ID, {
         type: "geojson",
         data: { type: "FeatureCollection", features: [] },
@@ -156,9 +169,9 @@ export function MapView() {
         type: "line",
         source: ROUTE_SOURCE_ID,
         paint: {
-          "line-color": ["case", ["boolean", ["get", "selected"], false], "#60a5fa", "#64748b"],
-          "line-width": ["case", ["boolean", ["get", "selected"], false], 4, 2],
-          "line-opacity": 0.85,
+          "line-color": ["case", ["boolean", ["get", "selected"], false], SELECTED, ROUTE],
+          "line-width": ["case", ["boolean", ["get", "selected"], false], 3, 1.5],
+          "line-opacity": 0.8,
         },
       });
 
@@ -171,10 +184,10 @@ export function MapView() {
         type: "circle",
         source: POINT_SOURCE_ID,
         paint: {
-          "circle-color": ["case", ["boolean", ["get", "selected"], false], "#60a5fa", "#22d3ee"],
-          "circle-radius": ["case", ["boolean", ["get", "selected"], false], 8, 6],
-          "circle-stroke-color": "#0f172a",
-          "circle-stroke-width": 1.5,
+          "circle-color": MARKER,
+          "circle-radius": ["case", ["boolean", ["get", "selected"], false], 7, 5],
+          "circle-stroke-color": ["case", ["boolean", ["get", "selected"], false], SELECTED, MARKER_STROKE],
+          "circle-stroke-width": ["case", ["boolean", ["get", "selected"], false], 3, 1.5],
         },
       });
 
@@ -187,11 +200,11 @@ export function MapView() {
         type: "circle",
         source: CLUSTER_SOURCE_ID,
         paint: {
-          "circle-color": "#fbbf24",
-          "circle-radius": ["interpolate", ["linear"], ["get", "count"], 2, 10, 20, 20],
-          "circle-opacity": 0.9,
-          "circle-stroke-color": "#111827",
-          "circle-stroke-width": 1.5,
+          "circle-color": CLUSTER_FILL,
+          "circle-radius": ["interpolate", ["linear"], ["get", "count"], 2, 12, 20, 22],
+          "circle-opacity": 0.92,
+          "circle-stroke-color": "rgba(245, 245, 247, 0.35)",
+          "circle-stroke-width": 1,
         },
       });
       map.addLayer({
@@ -199,10 +212,12 @@ export function MapView() {
         type: "symbol",
         source: CLUSTER_SOURCE_ID,
         layout: {
-          "text-field": ["get", "count"],
+          "text-field": ["to-string", ["get", "count"]],
           "text-size": 11,
+          "text-font": ["Open Sans Bold"],
+          "text-allow-overlap": true,
         },
-        paint: { "text-color": "#111827" },
+        paint: { "text-color": MARKER },
       });
 
       map.on("click", "ogi-points-layer", (event) => {
@@ -422,105 +437,101 @@ export function MapView() {
     }
   };
 
-  return (
-    <div className="h-full flex flex-col bg-bg">
-      <div className="flex items-center justify-between border-b border-border px-3 py-2">
-        <div className="flex items-center gap-3 text-xs text-text-muted">
-          <span>Points: <span className="text-text">{points.length}</span></span>
-          <span>Routes: <span className="text-text">{routes.length}</span></span>
-          <span>Clusters: <span className="text-text">{clusters.length}</span></span>
-        </div>
-        <div className="flex items-center gap-3">
-          <label className="flex items-center gap-1 text-xs text-text-muted">
-            Basemap
-            <select
-              value={basemap}
-              onChange={(e) => setChosenBasemap(e.target.value as Basemap)}
-              className="rounded border border-border bg-surface px-2 py-1 text-xs text-text"
-            >
-              {BASEMAP_OPTIONS.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="flex items-center gap-2 rounded border border-border px-2 py-1">
-            <label className="flex items-center gap-1 text-xs text-text-muted">
-              <input type="checkbox" checked={cluster} onChange={(e) => setCluster(e.target.checked)} />
-              Clusters
-            </label>
-            <span className="text-[10px] text-text-muted">Detail</span>
-            <input
-              type="range"
-              min={1}
-              max={20}
-              value={zoom}
-              onChange={(e) => {
-                const nextZoom = Number(e.target.value);
-                setZoom(nextZoom);
-                mapRef.current?.easeTo({ zoom: nextZoom, duration: 250 });
-              }}
-              disabled={!cluster}
-              title="Cluster detail level"
-            />
-            <span className="w-5 text-right text-xs text-text">{zoom}</span>
-          </div>
-          <label className="flex items-center gap-1 text-xs text-text-muted">
-            <input type="checkbox" checked={showPoints} onChange={(e) => setShowPoints(e.target.checked)} />
-            Points
-          </label>
-          <label className="flex items-center gap-1 text-xs text-text-muted">
-            <input type="checkbox" checked={showRoutes} onChange={(e) => setShowRoutes(e.target.checked)} />
-            Routes
-          </label>
-          <button
-            onClick={refresh}
-            disabled={loading}
-            className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] text-text-muted hover:text-text hover:bg-surface-hover disabled:opacity-60"
-          >
-            <RefreshCcw size={12} className={loading ? "animate-spin" : ""} />
-            Refresh
-          </button>
-        </div>
-      </div>
+  const dockButton =
+    "inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50";
+  const dockCheck = "flex h-7 items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground hover:text-foreground";
 
+  return (
+    <div className="relative h-full w-full bg-background">
       {error && (
-        <div className="mx-3 mt-2 rounded border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] text-red-300">
+        <div className="absolute left-1/2 top-3 z-20 -translate-x-1/2 rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] text-destructive">
           {error}
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-hidden">
-        {loading && (
-          <div className="absolute z-10 m-3 flex items-center rounded border border-border bg-surface px-2 py-1 text-xs text-text-muted">
-            <Loader2 size={13} className="mr-2 animate-spin" />
-            Loading map data...
-          </div>
-        )}
-        <div className="relative h-full w-full">
-                      <div className="pointer-events-none absolute left-3 top-3 z-10">
-              <button
-                onClick={() => {
-                  setAddLocationMode((current) => !current);
-                  closeLocationDraft();
-                }}
-                className={`pointer-events-auto flex h-9 w-9 items-center justify-center rounded border shadow-sm transition-colors ${
-                  addLocationMode
-                    ? "border-green-400 bg-green-500/20 text-green-300"
-                    : "border-border bg-surface text-green-400 hover:bg-surface-hover"
-                }`}
-                title={addLocationMode ? "Cancel add location mode" : "Add location from map"}
-              >
-                <MapPin size={16} />
-              </button>
-            </div>
+      {loading && (
+        <div className="surface-float absolute bottom-20 left-1/2 z-10 flex -translate-x-1/2 items-center rounded-md px-2 py-1 text-xs text-muted-foreground">
+          <Loader2 size={13} className="mr-2 animate-spin" />
+          Loading map data…
+        </div>
+      )}
 
+      {/* Floating map dock (former top toolbar). */}
+      <div
+        role="toolbar"
+        aria-label="Map tools"
+        className="surface-float absolute bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-xl px-2 py-1.5"
+      >
+        <span className="whitespace-nowrap px-1.5 font-mono text-[11px] tabular-nums text-muted-foreground" title="Points · routes · clusters">
+          {points.length} pts · {routes.length} routes · {clusters.length} clusters
+        </span>
+        <div className="mx-1 h-4 w-px bg-border" />
+        <select
+          value={basemap}
+          onChange={(e) => setChosenBasemap(e.target.value as Basemap)}
+          className="h-7 rounded-md border border-border bg-transparent px-1.5 text-xs text-foreground focus:outline-none"
+          aria-label="Basemap"
+          title="Basemap"
+        >
+          {BASEMAP_OPTIONS.map((option) => (
+            <option key={option.id} value={option.id} className="bg-popover text-foreground">
+              {option.label}
+            </option>
+          ))}
+        </select>
+        <div className="mx-1 h-4 w-px bg-border" />
+        <label className={dockCheck}>
+          <input type="checkbox" checked={cluster} onChange={(e) => setCluster(e.target.checked)} className="accent-foreground" />
+          Clusters
+        </label>
+        <input
+          type="range"
+          min={1}
+          max={20}
+          value={zoom}
+          onChange={(e) => {
+            const nextZoom = Number(e.target.value);
+            setZoom(nextZoom);
+            mapRef.current?.easeTo({ zoom: nextZoom, duration: 250 });
+          }}
+          disabled={!cluster}
+          title="Cluster detail level"
+          aria-label="Cluster detail level"
+          className="w-20 accent-foreground"
+        />
+        <span className="w-5 text-right font-mono text-[11px] tabular-nums text-muted-foreground">{zoom}</span>
+        <label className={dockCheck}>
+          <input type="checkbox" checked={showPoints} onChange={(e) => setShowPoints(e.target.checked)} className="accent-foreground" />
+          Points
+        </label>
+        <label className={dockCheck}>
+          <input type="checkbox" checked={showRoutes} onChange={(e) => setShowRoutes(e.target.checked)} className="accent-foreground" />
+          Routes
+        </label>
+        <div className="mx-1 h-4 w-px bg-border" />
+        <button
+          onClick={() => {
+            setAddLocationMode((current) => !current);
+            closeLocationDraft();
+          }}
+          aria-pressed={addLocationMode}
+          className={`${dockButton} ${addLocationMode ? "bg-accent text-foreground" : ""}`}
+          title={addLocationMode ? "Cancel add location mode" : "Add location from map"}
+        >
+          <MapPin size={13} />
+          {addLocationMode ? "Click map…" : "Add"}
+        </button>
+        <button onClick={refresh} disabled={loading} className={dockButton} title="Refresh map data" aria-label="Refresh map data">
+          <RefreshCcw size={13} className={loading ? "animate-spin" : ""} />
+        </button>
+      </div>
+
+      <div className="relative h-full w-full">
           {pendingLocation && (
-            <div className="absolute bottom-3 left-3 z-10 w-80 rounded-lg border border-border bg-surface p-3 shadow-lg">
+            <div className="surface-float absolute bottom-20 left-3 z-30 w-80 rounded-lg p-3">
               <div className="mb-3 flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <MapPin size={14} className="text-green-400" />
+                  <MapPin size={14} className="text-muted-foreground" />
                   <h3 className="text-sm font-semibold text-text">Create Location</h3>
                 </div>
                 <button onClick={closeLocationDraft} className="text-text-muted hover:text-text">
@@ -571,13 +582,12 @@ export function MapView() {
           )}
 
           {cursorCoordinates && (
-            <div className="pointer-events-none absolute bottom-3 left-3 z-[9] rounded border border-border bg-surface/90 px-2 py-1 text-[11px] text-text-muted shadow-sm">
+            <div className="surface-float pointer-events-none absolute left-3 top-3 z-[9] rounded-md px-2 py-1 font-mono text-[11px] text-muted-foreground">
               Lat {cursorCoordinates.lat.toFixed(6)}, Lon {cursorCoordinates.lon.toFixed(6)}
             </div>
           )}
 
-          <div ref={mapContainerRef} className="h-full w-full" />
-        </div>
+          <div ref={mapContainerRef} className="cave-map h-full w-full" />
       </div>
     </div>
   );

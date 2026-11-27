@@ -1,47 +1,60 @@
-import { useEffect, useRef, useCallback, useState } from "react";
+import { useEffect, useRef, useCallback, useMemo, useState } from "react";
+import type Graph from "graphology";
 import Sigma from "sigma";
+import type { NodeDisplayData } from "sigma/types";
 import { useGraphStore } from "../stores/graphStore";
 import { useProjectStore } from "../stores/projectStore";
+import { useClusterStore } from "../stores/clusterStore";
 import { setSigmaRef } from "../stores/sigmaRef";
 import { setGraphExportHandler } from "../stores/graphExport";
 import { applyGraphLayout } from "../lib/graphLayouts";
 import { ENTITY_TYPE_META } from "../types/entity";
-import { isCustomSvgIcon, resolveEntityIconName } from "../lib/entityIconRegistry";
-import { LazyLucideIcon } from "./LazyLucideIcon";
 import { ProtectedMediaImage } from "./ProtectedMediaImage";
 import {
   BASE_EDGE_COLOR,
+  CLUSTER_BORDER_WIDTH,
+  EDGE_LABEL_COLOR,
+  NODE_BORDER,
+  NODE_FILL,
+  NODE_SELECTED_BORDER,
+  NODE_SELECTED_BORDER_WIDTH,
+  edgeStyle,
   getGraphPalette,
-  themedEdgeColor,
-  themedEntityColor,
+  hexToRgba,
+  isEdgeLabelVisible,
+  nodeRingStyle,
+  withAlpha,
   APP_THEME,
   type LabelStyle,
 } from "../lib/graphTheme";
+import { NodeDiscProgram } from "../lib/graphNodeProgram";
+import { getNodeIcon } from "../lib/graphIcons";
+import { fitGraphToView } from "../lib/graphCamera";
+import {
+  buildCollapsedGraph,
+  clusterIdFromNodeKey,
+  convexHull,
+  isClusterNodeKey,
+  isSyntheticEdgeKey,
+  type CollapsedClusterInput,
+  type Point,
+} from "../lib/clusterGraph";
+import { liveMembers } from "../lib/clusters";
 
-type NodeVisualOverlay =
-  | { id: string; x: number; y: number; size: number; kind: "icon"; icon: string; color: string }
-  | { id: string; x: number; y: number; size: number; kind: "image"; imageUrl: string; projectId: string | null };
-
-function getContrastIconColor(color?: string): string {
-  const hex = (color ?? "").trim();
-  if (!/^#[0-9a-fA-F]{6,8}$/.test(hex)) return "#ffffff";
-  const raw = hex.slice(1, 7);
-  const r = Number.parseInt(raw.slice(0, 2), 16);
-  const g = Number.parseInt(raw.slice(2, 4), 16);
-  const b = Number.parseInt(raw.slice(4, 6), 16);
-  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-  return luminance > 0.6 ? "#111827" : "#ffffff";
+/** Person photos stay DOM overlays (they need the authenticated media fetch). */
+interface NodeImageOverlay {
+  id: string;
+  x: number;
+  y: number;
+  size: number;
+  imageUrl: string;
+  projectId: string | null;
 }
 
-function getCustomNodeIcon(entity: { type: string; icon?: string | null }): string | null {
-  const iconName = entity.icon?.trim();
-  if (!iconName) return null;
-  const defaultIcon = ENTITY_TYPE_META[entity.type as keyof typeof ENTITY_TYPE_META]?.icon;
-  if (defaultIcon && resolveEntityIconName(defaultIcon) === resolveEntityIconName(iconName)) {
-    return null;
-  }
-  return iconName;
-}
+/** Halo alpha behind cluster members (docs/STEP4-SPEC.md §3: alpha ≈ 0.10). */
+const HALO_ALPHA = 0.1;
+const HALO_LABEL_ALPHA = 0.85;
+const FADED_ALPHA = 0x44;
 
 function getPersonNodeImage(
   entity: { type: string; properties?: Record<string, unknown> | null },
@@ -87,9 +100,8 @@ function drawHighlightedNodeHover(
   const fontFamily = settings.labelFont ?? "sans-serif";
   const fontWeight = settings.labelWeight ?? 600;
   const label = data.label;
-  const paddingX = 8;
-  const paddingY = 4;
-  const radius = 6;
+  const paddingX = 6;
+  const paddingY = 3;
   const offsetX = data.size + 8;
   const textX = data.x + offsetX;
   const textY = data.y + fontSize / 3;
@@ -99,39 +111,13 @@ function drawHighlightedNodeHover(
   const textWidth = context.measureText(label).width;
   const boxX = textX - paddingX;
   const boxY = data.y - fontSize / 2 - paddingY;
-  const boxWidth = textWidth + paddingX * 2;
-  const boxHeight = fontSize + paddingY * 2;
 
   context.beginPath();
-  context.moveTo(boxX + radius, boxY);
-  context.lineTo(boxX + boxWidth - radius, boxY);
-  context.quadraticCurveTo(
-    boxX + boxWidth,
-    boxY,
-    boxX + boxWidth,
-    boxY + radius,
-  );
-  context.lineTo(boxX + boxWidth, boxY + boxHeight - radius);
-  context.quadraticCurveTo(
-    boxX + boxWidth,
-    boxY + boxHeight,
-    boxX + boxWidth - radius,
-    boxY + boxHeight,
-  );
-  context.lineTo(boxX + radius, boxY + boxHeight);
-  context.quadraticCurveTo(
-    boxX,
-    boxY + boxHeight,
-    boxX,
-    boxY + boxHeight - radius,
-  );
-  context.lineTo(boxX, boxY + radius);
-  context.quadraticCurveTo(boxX, boxY, boxX + radius, boxY);
+  context.roundRect(boxX, boxY, textWidth + paddingX * 2, fontSize + paddingY * 2, 5);
   context.closePath();
-
   context.fillStyle = data.highlightedLabelBackground ?? fallback.background;
-  context.shadowColor = "rgba(15, 23, 42, 0.25)";
-  context.shadowBlur = 12;
+  context.shadowColor = "rgba(0, 0, 0, 0.45)";
+  context.shadowBlur = 10;
   context.shadowOffsetY = 2;
   context.fill();
 
@@ -142,6 +128,139 @@ function drawHighlightedNodeHover(
   context.restore();
 }
 
+type LabelBox = { x1: number; y1: number; x2: number; y2: number; key?: string };
+
+/** Above this many nodes, label/disc collision checks are skipped (quadratic). */
+const LABEL_COLLISION_MAX_NODES = 1500;
+
+const overlaps = (a: LabelBox, b: LabelBox) => a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1;
+
+/**
+ * Node label drawer that skips a label overlapping a label already drawn in this frame
+ * or another node's disc (Sigma's label grid only thins labels per cell). Bigger nodes
+ * are drawn first, so they win; a skipped label still shows on hover / selection.
+ */
+function createCollisionAwareLabelDrawer(state: { labels: LabelBox[]; discs: LabelBox[] }) {
+  return (
+    context: CanvasRenderingContext2D,
+    data: { key?: string; x: number; y: number; size: number; label?: string | null; forceLabel?: boolean },
+    settings: { labelSize: number; labelFont: string; labelWeight: string; labelColor: { color?: string } },
+  ) => {
+    if (!data.label) return;
+    const size = settings.labelSize;
+    context.font = `${settings.labelWeight} ${size}px ${settings.labelFont}`;
+    const width = context.measureText(data.label).width;
+    const box = {
+      x1: data.x + data.size + 3,
+      y1: data.y - size / 2 - 2,
+      x2: data.x + data.size + 3 + width,
+      y2: data.y + size / 2 + 2,
+    };
+    const hit =
+      state.labels.some((b) => overlaps(box, b)) ||
+      state.discs.some((d) => d.key !== data.key && overlaps(box, d));
+    if (hit && !data.forceLabel) return;
+    state.labels.push(box);
+    context.fillStyle = settings.labelColor.color ?? "#E5E5EA";
+    context.fillText(data.label, box.x1, data.y + size / 3);
+  };
+}
+
+/** Size a plain overlay canvas to the renderer, honouring the device pixel ratio. */
+function prepareOverlayCanvas(canvas: HTMLCanvasElement, width: number, height: number): CanvasRenderingContext2D | null {
+  const ratio = window.devicePixelRatio || 1;
+  const pixelWidth = Math.round(width * ratio);
+  const pixelHeight = Math.round(height * ratio);
+  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
+  }
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
+  canvas.style.pointerEvents = "none";
+  const context = canvas.getContext("2d");
+  if (!context) return null;
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  context.clearRect(0, 0, width, height);
+  return context;
+}
+
+type RenderedNode = { x: number; y: number; size: number };
+
+/** Viewport position + pixel radius of a rendered node, or null when not displayed. */
+function viewportNode(renderer: Sigma, node: string): RenderedNode | null {
+  const data = renderer.getNodeDisplayData(node);
+  if (!data || data.hidden) return null;
+  const point = renderer.framedGraphToViewport(data);
+  return { x: point.x, y: point.y, size: renderer.scaleSize(data.size) };
+}
+
+let haloScratch: HTMLCanvasElement | null = null;
+
+/** One translucent halo (rounded hull around member discs) + the cluster name above it. */
+function drawClusterHalo(
+  context: CanvasRenderingContext2D,
+  nodes: RenderedNode[],
+  color: string,
+  name: string,
+  width: number,
+  height: number,
+  font: string,
+) {
+  if (nodes.length === 0) return;
+  const pad = Math.max(...nodes.map((n) => n.size)) + 18;
+  const hull = convexHull(nodes.map((n): Point => ({ x: n.x, y: n.y })));
+
+  // Opaque shape on a scratch canvas, composited once at the halo alpha: no double
+  // alpha where the fill and the rounded stroke overlap.
+  const ratio = window.devicePixelRatio || 1;
+  haloScratch ??= document.createElement("canvas");
+  const scratch = haloScratch;
+  if (scratch.width !== Math.round(width * ratio) || scratch.height !== Math.round(height * ratio)) {
+    scratch.width = Math.round(width * ratio);
+    scratch.height = Math.round(height * ratio);
+  }
+  const s = scratch.getContext("2d");
+  if (!s) return;
+  s.setTransform(ratio, 0, 0, ratio, 0, 0);
+  s.clearRect(0, 0, width, height);
+  s.fillStyle = color;
+  s.strokeStyle = color;
+  s.lineWidth = pad * 2;
+  s.lineJoin = "round";
+  s.lineCap = "round";
+  s.beginPath();
+  if (hull.length === 1) {
+    s.arc(hull[0].x, hull[0].y, pad, 0, Math.PI * 2);
+    s.fill();
+  } else {
+    s.moveTo(hull[0].x, hull[0].y);
+    for (const p of hull.slice(1)) s.lineTo(p.x, p.y);
+    s.closePath();
+    s.fill();
+    s.stroke();
+  }
+
+  context.save();
+  context.setTransform(1, 0, 0, 1, 0, 0);
+  context.globalAlpha = HALO_ALPHA;
+  context.drawImage(scratch, 0, 0);
+  context.restore();
+
+  // Name just inside the top of the halo, kept on screen.
+  const topNode = nodes.reduce((best, n) => (n.y < best.y ? n : best), nodes[0]);
+  const top = Math.max(4, topNode.y - pad + 3);
+  context.save();
+  context.font = font;
+  const half = context.measureText(name).width / 2;
+  const cx = Math.min(Math.max(topNode.x, half + 4), width - half - 4);
+  context.textAlign = "center";
+  context.textBaseline = "top";
+  context.fillStyle = hexToRgba(color, HALO_LABEL_ALPHA);
+  context.fillText(name, cx, top);
+  context.restore();
+}
+
 export function GraphCanvas() {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -149,6 +268,7 @@ export function GraphCanvas() {
   const {
     graph,
     entities,
+    edges,
     pinnedNodeIds,
     selectNode,
     selectNodes,
@@ -164,9 +284,12 @@ export function GraphCanvas() {
     connectionDraft,
   } = useGraphStore();
   const { currentProject } = useProjectStore();
+  const clusters = useClusterStore((s) => s.clusters);
+  const setClusterCollapsed = useClusterStore((s) => s.setCollapsed);
   const resolvedTheme = APP_THEME;
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
-  const [nodeVisualOverlays, setNodeVisualOverlays] = useState<NodeVisualOverlay[]>([]);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [imageOverlays, setImageOverlays] = useState<NodeImageOverlay[]>([]);
   const [selectionBox, setSelectionBox] = useState<null | {
     startX: number;
     startY: number;
@@ -182,6 +305,11 @@ export function GraphCanvas() {
   const pinnedNodeIdsRef = useRef(pinnedNodeIds);
   const selectedNodeIdsRef = useRef(selectedNodeIds);
   const currentProjectRef = useRef(currentProject);
+  const clustersRef = useRef(clusters);
+  const entitiesRef = useRef(entities);
+  /** The graph the renderer shows: the store graph, or a derived copy with collapsed clusters. */
+  const activeGraphRef = useRef<Graph>(graph);
+  const fittedGraphRef = useRef<Graph | null>(null);
 
   useEffect(() => {
     pinnedNodeIdsRef.current = pinnedNodeIds;
@@ -194,6 +322,25 @@ export function GraphCanvas() {
   useEffect(() => {
     currentProjectRef.current = currentProject;
   }, [currentProject]);
+
+  useEffect(() => {
+    clustersRef.current = clusters;
+    entitiesRef.current = entities;
+    sigmaRef.current?.scheduleRender();
+  }, [clusters, entities]);
+
+  const collapsedClusters = useMemo<CollapsedClusterInput[]>(
+    () =>
+      clusters
+        .filter((c) => c.collapsed)
+        .map((c) => ({ id: c.id, name: c.name, color: c.color, memberIds: c.entity_ids })),
+    [clusters],
+  );
+  const collapsedKey = JSON.stringify(collapsedClusters);
+  const collapsedRef = useRef(collapsedClusters);
+  useEffect(() => {
+    collapsedRef.current = collapsedClusters;
+  }, [collapsedClusters]);
 
   // Drag state refs (avoid re-renders during drag)
   const dragStateRef = useRef<{
@@ -214,6 +361,53 @@ export function GraphCanvas() {
     initialNodePositions: new Map(),
   });
 
+  /** Halos + monochrome icons, redrawn after every Sigma frame on two plain canvases. */
+  const drawOverlays = useCallback((renderer: Sigma, haloCanvas: HTMLCanvasElement, iconCanvas: HTMLCanvasElement) => {
+    const { width, height } = renderer.getDimensions();
+    if (!width || !height) return;
+    const active = renderer.getGraph();
+    const labelFont = renderer.getSetting("labelFont");
+
+    const halo = prepareOverlayCanvas(haloCanvas, width, height);
+    if (halo) {
+      for (const cluster of clustersRef.current) {
+        if (cluster.collapsed) continue;
+        const nodes = liveMembers(cluster, (id) => active.hasNode(id))
+          .map((id) => viewportNode(renderer, id))
+          .filter((n): n is RenderedNode => n !== null);
+        drawClusterHalo(halo, nodes, cluster.color, cluster.name, width, height, `600 11px ${labelFont}`);
+      }
+    }
+
+    const icons = prepareOverlayCanvas(iconCanvas, width, height);
+    if (!icons) return;
+    const onReady = () => sigmaRef.current?.scheduleRender();
+    active.forEachNode((node) => {
+      const data = renderer.getNodeDisplayData(node) as
+        | (ReturnType<Sigma["getNodeDisplayData"]> & { faded?: boolean })
+        | undefined;
+      if (!data || data.hidden) return;
+      let iconName: string;
+      if (isClusterNodeKey(node)) {
+        iconName = "layers";
+      } else {
+        const entity = entitiesRef.current.get(node);
+        if (!entity || getPersonNodeImage(entity)) return;
+        iconName = entity.icon?.trim() || ENTITY_TYPE_META[entity.type]?.icon || "hash";
+      }
+      const point = renderer.framedGraphToViewport(data);
+      const radius = renderer.scaleSize(data.size);
+      if (radius < 5) return;
+      if (point.x < -radius || point.y < -radius || point.x > width + radius || point.y > height + radius) return;
+      const image = getNodeIcon(iconName, onReady);
+      if (!image) return;
+      const side = radius * 1.05;
+      icons.globalAlpha = data.faded ? 0.25 : 1;
+      icons.drawImage(image, point.x - side / 2, point.y - side / 2, side, side);
+    });
+    icons.globalAlpha = 1;
+  }, []);
+
   const initSigma = useCallback(() => {
     if (!containerRef.current) return;
 
@@ -223,22 +417,69 @@ export function GraphCanvas() {
       sigmaRef.current = null;
     }
 
+    // Lay out first (ForceAtlas2 on unpinned nodes), then derive the display graph.
+    if (graph.order > 1) {
+      applyGraphLayout("force", graph, entities, {
+        pinnedNodeIds: pinnedNodeIdsRef.current,
+        target: "unpinned",
+      });
+    }
+    const collapsed = collapsedRef.current;
+    activeGraphRef.current = collapsed.length ? buildCollapsedGraph(graph, collapsed) : graph;
+
     // Initial colours only; the reducer effect below re-applies them when the theme changes.
     const palette = getGraphPalette(APP_THEME);
-    const renderer = new Sigma(graph, containerRef.current, {
+    const fontFamily = getComputedStyle(containerRef.current).fontFamily || "system-ui, sans-serif";
+    const labelState: { labels: LabelBox[]; discs: LabelBox[] } = { labels: [], discs: [] };
+    const renderer = new Sigma(activeGraphRef.current, containerRef.current, {
       renderEdgeLabels: true,
       defaultEdgeType: "arrow",
+      defaultNodeType: "disc",
+      nodeProgramClasses: { disc: NodeDiscProgram, circle: NodeDiscProgram },
       defaultDrawNodeHover: createNodeHoverDrawer(palette.selectedLabel),
-      defaultNodeColor: "#6366f1",
+      defaultDrawNodeLabel: createCollisionAwareLabelDrawer(labelState),
+      defaultNodeColor: NODE_FILL,
       defaultEdgeColor: BASE_EDGE_COLOR,
       labelColor: { color: palette.label },
+      labelFont: fontFamily,
+      labelWeight: "500",
       labelSize: 12,
-      labelRenderedSizeThreshold: 6,
+      labelRenderedSizeThreshold: 7,
+      labelGridCellSize: 120,
+      edgeLabelFont: fontFamily,
+      edgeLabelSize: 11,
+      edgeLabelWeight: "400",
+      edgeLabelColor: { color: EDGE_LABEL_COLOR },
       enableEdgeEvents: true,
-      minEdgeThickness: 2,
+      // Sub-pixel WebGL lines alias into dots; 1.25 renders as a clean ~1px line.
+      minEdgeThickness: 1.25,
       itemSizesReference: "screen",
       zIndex: true,
+      // Room for cluster halos and their names around the outermost nodes.
+      stagePadding: 48,
     });
+
+    // Cluster halos under the edges; node icons above the nodes, under the mouse layer.
+    const haloCanvas = renderer.createCanvas("clusterHalos", { beforeLayer: "edges" }) as HTMLCanvasElement;
+    const iconCanvas = renderer.createCanvas("nodeIcons", { beforeLayer: "hovers" }) as HTMLCanvasElement;
+    renderer.on("beforeRender", () => {
+      labelState.labels = [];
+      labelState.discs = [];
+      const active = renderer.getGraph();
+      if (active.order > LABEL_COLLISION_MAX_NODES) return;
+      active.forEachNode((node) => {
+        const n = viewportNode(renderer, node);
+        if (!n) return;
+        labelState.discs.push({ key: node, x1: n.x - n.size, y1: n.y - n.size, x2: n.x + n.size, y2: n.y + n.size });
+      });
+    });
+    renderer.on("afterRender", () => drawOverlays(renderer, haloCanvas, iconCanvas));
+
+    const storeGraph = graph;
+    const membersOf = (clusterId: string) => {
+      const cluster = clustersRef.current.find((c) => c.id === clusterId);
+      return cluster ? liveMembers(cluster, (id) => storeGraph.hasNode(id)) : [];
+    };
 
     // --- Node click ---
     renderer.on("clickNode", ({ node, event }) => {
@@ -248,11 +489,28 @@ export function GraphCanvas() {
       const mouseEvent = event.original as MouseEvent;
       const additive =
         mouseEvent.ctrlKey || mouseEvent.metaKey || mouseEvent.shiftKey;
+      const clusterId = clusterIdFromNodeKey(node);
+      if (clusterId) {
+        selectNodes(membersOf(clusterId), additive ? "add" : "replace");
+        return;
+      }
       selectNode(node, additive ? "toggle" : "replace");
     });
 
+    // Double-click a collapsed cluster to expand it.
+    renderer.on("doubleClickNode", ({ node, event }) => {
+      const clusterId = clusterIdFromNodeKey(node);
+      if (!clusterId) return;
+      event.preventSigmaDefault();
+      void setClusterCollapsed(clusterId, false);
+    });
+
+    renderer.on("enterNode", ({ node }) => setHoveredNodeId(node));
+    renderer.on("leaveNode", () => setHoveredNodeId(null));
+
     // --- Edge click ---
     renderer.on("clickEdge", ({ edge }) => {
+      if (isSyntheticEdgeKey(edge)) return;
       selectEdge(edge);
     });
 
@@ -282,6 +540,7 @@ export function GraphCanvas() {
       if (pinnedNodeIdsRef.current.has(node)) return;
 
       const ds = dragStateRef.current;
+      const active = renderer.getGraph();
       ds.dragging = true;
       ds.draggedNode = node;
       ds.hasMoved = false;
@@ -289,9 +548,11 @@ export function GraphCanvas() {
       ds.startY = event.y;
       ds.initialNodePositions = new Map();
 
-      const dragGroup =
-        selectedNodeIdsRef.current.size > 1 &&
-        selectedNodeIdsRef.current.has(node)
+      // A collapsed cluster drags its (hidden) members along.
+      const clusterId = clusterIdFromNodeKey(node);
+      const dragGroup = clusterId
+        ? [node, ...membersOf(clusterId)]
+        : selectedNodeIdsRef.current.size > 1 && selectedNodeIdsRef.current.has(node)
           ? [...selectedNodeIdsRef.current].filter(
               (groupNodeId) => !pinnedNodeIdsRef.current.has(groupNodeId),
             )
@@ -299,11 +560,9 @@ export function GraphCanvas() {
       ds.startGraphPointer = renderer.viewportToGraph(event);
 
       for (const groupNodeId of dragGroup) {
-        if (!graph.hasNode(groupNodeId)) continue;
-        const attrs = graph.getNodeAttributes(groupNodeId) as {
-          x?: number;
-          y?: number;
-        };
+        const source = active.hasNode(groupNodeId) ? active : storeGraph.hasNode(groupNodeId) ? storeGraph : null;
+        if (!source) continue;
+        const attrs = source.getNodeAttributes(groupNodeId) as { x?: number; y?: number };
         ds.initialNodePositions.set(groupNodeId, {
           x: Number(attrs.x) || 0,
           y: Number(attrs.y) || 0,
@@ -347,35 +606,34 @@ export function GraphCanvas() {
           y: pointerGraphPos.y - ds.startGraphPointer.y,
         };
 
+        const active = renderer.getGraph();
+        const targets = active === storeGraph ? [storeGraph] : [active, storeGraph];
         for (const [groupNodeId, initialPosition] of ds.initialNodePositions) {
-          if (!graph.hasNode(groupNodeId)) continue;
-
-          const targetPosition = {
-            x: initialPosition.x + delta.x,
-            y: initialPosition.y + delta.y,
-          };
-          graph.setNodeAttribute(groupNodeId, "x", targetPosition.x);
-          graph.setNodeAttribute(groupNodeId, "y", targetPosition.y);
+          const x = initialPosition.x + delta.x;
+          const y = initialPosition.y + delta.y;
+          // Keep the store graph and the derived display graph in step.
+          for (const target of targets) {
+            if (!target.hasNode(groupNodeId)) continue;
+            target.setNodeAttribute(groupNodeId, "x", x);
+            target.setNodeAttribute(groupNodeId, "y", y);
+          }
         }
       });
 
     renderer.getMouseCaptor().on("mouseup", () => {
       const ds = dragStateRef.current;
       if (ds.dragging && ds.hasMoved && currentProjectRef.current) {
-        const positionsBefore = Object.fromEntries(ds.initialNodePositions.entries());
+        const entityIds = [...ds.initialNodePositions.keys()].filter(
+          (nodeId) => !isClusterNodeKey(nodeId) && storeGraph.hasNode(nodeId),
+        );
+        const positionsBefore = Object.fromEntries(
+          entityIds.map((nodeId) => [nodeId, ds.initialNodePositions.get(nodeId)!]),
+        );
         const positionsAfter = Object.fromEntries(
-          [...ds.initialNodePositions.keys()]
-            .filter((nodeId) => graph.hasNode(nodeId))
-            .map((nodeId) => {
-              const attrs = graph.getNodeAttributes(nodeId) as { x?: number; y?: number };
-              return [
-                nodeId,
-                {
-                  x: Number(attrs.x) || 0,
-                  y: Number(attrs.y) || 0,
-                },
-              ];
-            }),
+          entityIds.map((nodeId) => {
+            const attrs = storeGraph.getNodeAttributes(nodeId) as { x?: number; y?: number };
+            return [nodeId, { x: Number(attrs.x) || 0, y: Number(attrs.y) || 0 }];
+          }),
         );
         recordNodeMove(currentProjectRef.current.id, positionsBefore, positionsAfter);
       }
@@ -394,11 +652,12 @@ export function GraphCanvas() {
     renderer.on("rightClickNode", ({ node, event }) => {
       event.original.preventDefault();
       const domEvent = event.original as MouseEvent;
+      const clusterId = clusterIdFromNodeKey(node);
       window.dispatchEvent(
         new CustomEvent("ogi-context-menu", {
           detail: {
-            type: "node",
-            id: node,
+            type: clusterId ? "cluster" : "node",
+            id: clusterId ?? node,
             x: domEvent.clientX,
             y: domEvent.clientY,
           },
@@ -408,6 +667,7 @@ export function GraphCanvas() {
 
     renderer.on("rightClickEdge", ({ edge, event }) => {
       event.original.preventDefault();
+      if (isSyntheticEdgeKey(edge)) return;
       const domEvent = event.original as MouseEvent;
       window.dispatchEvent(
         new CustomEvent("ogi-context-menu", {
@@ -438,20 +698,22 @@ export function GraphCanvas() {
 
     sigmaRef.current = renderer;
 
-    // Run ForceAtlas2 layout if there are enough nodes
-    if (graph.order > 1) {
-      applyGraphLayout("force", graph, entities, {
-        pinnedNodeIds: pinnedNodeIdsRef.current,
-        target: "unpinned",
-      });
+    // First render of a freshly loaded graph: fit it above the floating dock.
+    if (fittedGraphRef.current !== graph && graph.order > 0) {
+      fittedGraphRef.current = graph;
+      renderer.refresh();
+      fitGraphToView(renderer, { duration: 0 });
     }
   }, [
     graph,
     entities,
     selectNode,
+    selectNodes,
     clearSelection,
     selectEdge,
     recordNodeMove,
+    drawOverlays,
+    setClusterCollapsed,
   ]);
 
   useEffect(() => {
@@ -463,6 +725,44 @@ export function GraphCanvas() {
       }
     };
   }, [initSigma]);
+
+  // Collapsed clusters: render a derived graph (one node per collapsed cluster, edges
+  // re-routed) so the store graph is never modified. Rebuilt when the store graph changes.
+  useEffect(() => {
+    const collapsed = JSON.parse(collapsedKey) as CollapsedClusterInput[];
+    const apply = () => {
+      const next = collapsed.length ? buildCollapsedGraph(graph, collapsed) : graph;
+      activeGraphRef.current = next;
+      const renderer = sigmaRef.current;
+      if (renderer && renderer.getGraph() !== next) renderer.setGraph(next);
+    };
+    apply();
+    if (!collapsed.length) return;
+
+    let frame = 0;
+    const schedule = () => {
+      if (dragStateRef.current.dragging || frame) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        apply();
+      });
+    };
+    const events = [
+      "nodeAdded",
+      "nodeDropped",
+      "edgeAdded",
+      "edgeDropped",
+      "cleared",
+      "edgesCleared",
+      "nodeAttributesUpdated",
+      "eachNodeAttributesUpdated",
+    ] as const;
+    events.forEach((name) => graph.on(name, schedule));
+    return () => {
+      events.forEach((name) => graph.off(name, schedule));
+      if (frame) window.cancelAnimationFrame(frame);
+    };
+  }, [graph, collapsedKey, initSigma]);
 
   // Cave: the canvas also resizes when side panels open/close or are dragged,
   // not only on window resize (which is all Sigma listens to).
@@ -483,12 +783,55 @@ export function GraphCanvas() {
     renderer.setSetting("labelColor", { color: palette.label });
     renderer.setSetting("defaultDrawNodeHover", createNodeHoverDrawer(palette.selectedLabel));
 
+    const faded = <T extends { borderColor?: string }>(data: T) => ({
+      ...data,
+      color: withAlpha(NODE_FILL, FADED_ALPHA),
+      borderColor: withAlpha(data.borderColor ?? NODE_BORDER, FADED_ALPHA),
+      label: "",
+      faded: true,
+    });
+
     renderer.setSetting("nodeReducer", (node, storedData) => {
-      const themedColor = storedData.color ? themedEntityColor(storedData.color, palette.theme) : storedData.color;
-      let data = themedColor === storedData.color ? storedData : { ...storedData, color: themedColor };
-      if (hiddenNodeIds.has(node)) {
-        return { ...data, hidden: true, label: "" };
+      const attrs = storedData as typeof storedData & {
+        collapsedInto?: string;
+        isCluster?: boolean;
+        clusterId?: string;
+        clusterColor?: string;
+      };
+      if (attrs.collapsedInto) return { ...storedData, hidden: true, label: "" };
+
+      // Collapsed cluster node: cluster-colour ring, white when its members are selected.
+      if (attrs.isCluster && attrs.clusterId) {
+        const cluster = clustersRef.current.find((c) => c.id === attrs.clusterId);
+        const members = cluster ? cluster.entity_ids.filter((id) => graph.hasNode(id)) : [];
+        const allSelected = members.length > 0 && members.every((id) => selectedNodeIds.has(id));
+        return {
+          ...storedData,
+          color: NODE_FILL,
+          borderColor: allSelected ? NODE_SELECTED_BORDER : attrs.clusterColor,
+          borderSize: allSelected ? NODE_SELECTED_BORDER_WIDTH : CLUSTER_BORDER_WIDTH,
+          dashed: 0,
+          zIndex: 1,
+          forceLabel: true,
+        };
       }
+
+      if (hiddenNodeIds.has(node)) {
+        return { ...storedData, hidden: true, label: "" };
+      }
+
+      const entity = entities.get(node);
+      const selected = selectedNodeIds.has(node);
+      const ring = nodeRingStyle({
+        confidence: entity?.confidence ?? null,
+        selected,
+        hovered: node === hoveredNodeId,
+      });
+      let data: Partial<NodeDisplayData> & Record<string, unknown> & { borderColor?: string } = {
+        ...storedData,
+        color: NODE_FILL,
+        ...ring,
+      };
 
       if (pinnedNodeIds.has(node)) {
         data = {
@@ -520,6 +863,8 @@ export function GraphCanvas() {
                 highlighted: true,
                 zIndex: 2,
                 size: (data.size ?? 8) + 4,
+                borderColor: NODE_SELECTED_BORDER,
+                borderSize: NODE_SELECTED_BORDER_WIDTH,
                 highlightedLabelColor: palette.selectedLabel.color,
                 highlightedLabelBackground: palette.selectedLabel.background,
               };
@@ -533,7 +878,7 @@ export function GraphCanvas() {
                 highlightedLabelBackground: palette.selectedLabel.background,
               };
             }
-            return { ...data, color: `${data.color}22`, label: "" };
+            return faded(data);
           }
           // Search active but no matches — pass through to selection
         }
@@ -543,28 +888,24 @@ export function GraphCanvas() {
           return { ...data, size: 6 + normalized * 20 };
         }
         if (nodeOverlay.type === "analysis-communities") {
-          return { ...data, color: nodeOverlay.colors[node] ?? data.color };
+          // Community colour on the ring: the fill stays neutral.
+          return { ...data, borderColor: nodeOverlay.colors[node] ?? data.borderColor, borderSize: 2.5 };
         }
       }
 
       // 2. Selection highlight
       if (selectedNodeIds.size > 0) {
-        if (selectedNodeIds.has(node)) {
+        if (selected) {
           return {
             ...data,
             highlighted: true,
-            size: (data.size ?? 8) + 3,
             zIndex: 2,
             highlightedLabelColor: palette.selectedLabel.color,
             highlightedLabelBackground: palette.selectedLabel.background,
           };
         }
         if (declutterState.fadeUnselected) {
-          return {
-            ...data,
-            color: `${data.color}44`,
-            label: "",
-          };
+          return faded(data);
         }
       }
 
@@ -572,47 +913,52 @@ export function GraphCanvas() {
     });
 
     renderer.setSetting("edgeReducer", (edge, data) => {
-      const src = graph.source(edge);
-      const tgt = graph.target(edge);
+      const active = renderer.getGraph();
+      const src = active.source(edge);
+      const tgt = active.target(edge);
+      const synthetic = Boolean((data as { synthetic?: boolean }).synthetic);
       if (
-        hiddenEdgeIds.has(edge) ||
+        (!synthetic && hiddenEdgeIds.has(edge)) ||
         hiddenNodeIds.has(src) ||
-        hiddenNodeIds.has(tgt)
+        hiddenNodeIds.has(tgt) ||
+        active.getNodeAttribute(src, "collapsedInto") ||
+        active.getNodeAttribute(tgt, "collapsedInto")
       ) {
         return { ...data, hidden: true };
-      }
-
-      if (selectedEdgeId && edge === selectedEdgeId) {
-        return {
-          ...data,
-          color: palette.selectedEdge,
-          size: Math.max((data.size ?? 2) * 2.2, 4),
-          zIndex: 3,
-        };
-      }
-
-      if (hoveredEdgeId && edge === hoveredEdgeId) {
-        return {
-          ...data,
-          color: palette.hoveredEdge,
-          size: Math.max((data.size ?? 2) * 2, 3.5),
-          zIndex: 2,
-        };
       }
 
       if (
         selectedNodeIds.size > 0 &&
         declutterState.fadeUnselected &&
-        !nodeOverlay
+        !nodeOverlay &&
+        !(selectedNodeIds.has(src) || selectedNodeIds.has(tgt))
       ) {
-        const connectedToSelection =
-          selectedNodeIds.has(src) || selectedNodeIds.has(tgt);
-        if (!connectedToSelection) {
-          return { ...data, hidden: true };
-        }
+        return { ...data, hidden: true };
       }
-      const color = themedEdgeColor(data.color, palette);
-      return color === data.color ? data : { ...data, color };
+
+      const model = synthetic ? undefined : edges.get(edge);
+      // `strong` hook (step 6 entity resolution): graph attribute or edge property.
+      const strong = Boolean((data as { strong?: boolean }).strong ?? model?.properties?.strong === true);
+      const selected = selectedEdgeId === edge;
+      const hovered = hoveredEdgeId === edge;
+      const style = edgeStyle({ confidence: model?.confidence ?? null, strong, hovered, selected });
+      // Labels on hover only: the edge itself, or an edge of the hovered/selected node.
+      const showLabel = isEdgeLabelVisible({
+        edgeId: edge,
+        source: src,
+        target: tgt,
+        hoveredEdgeId,
+        selectedEdgeId,
+        hoveredNodeId,
+        selectedNodeIds,
+      });
+      return {
+        ...data,
+        color: style.color,
+        size: style.size,
+        label: showLabel ? data.label : "",
+        zIndex: selected ? 3 : hovered ? 2 : 0,
+      };
     });
 
     renderer.refresh();
@@ -620,14 +966,20 @@ export function GraphCanvas() {
     selectedNodeIds,
     selectedEdgeId,
     hoveredEdgeId,
+    hoveredNodeId,
     hiddenNodeIds,
     hiddenEdgeIds,
     pinnedNodeIds,
     nodeOverlay,
     declutterState,
     graph,
+    entities,
+    edges,
+    clusters,
     connectionDraft,
     resolvedTheme,
+    collapsedKey,
+    initSigma,
   ]);
 
   // Expose sigma ref for zoom controls and context menu
@@ -657,100 +1009,52 @@ export function GraphCanvas() {
     return () => setGraphExportHandler(null);
   }, [handleExportGraphImage]);
 
-  const updateNodeVisualOverlays = useCallback(() => {
-    const renderer = sigmaRef.current as (Sigma & {
-      getNodeDisplayData?: (key: string) => { x: number; y: number; size: number } | undefined;
-      framedGraphToViewport?: (point: { x: number; y: number }) => { x: number; y: number };
-      scaleSize?: (size?: number, ratio?: number) => number;
-    }) | null;
+  const updateImageOverlays = useCallback(() => {
+    const renderer = sigmaRef.current;
     const container = wrapperRef.current;
-    if (
-      !renderer ||
-      !container ||
-      !renderer.getNodeDisplayData ||
-      !renderer.framedGraphToViewport ||
-      !renderer.scaleSize
-    ) {
-      return;
-    }
+    if (!renderer || !container) return;
 
     const width = container.clientWidth;
     const height = container.clientHeight;
-    const overlays: NodeVisualOverlay[] = [];
+    const overlays: NodeImageOverlay[] = [];
 
-    graph.forEachNode((nodeId, attrs) => {
-      if (hiddenNodeIds.has(nodeId)) return;
-      const entity = entities.get(nodeId);
-      if (!entity) return;
+    for (const entity of entities.values()) {
       const imageUrl = getPersonNodeImage(entity);
-      const customIcon = getCustomNodeIcon(entity);
-      if (!imageUrl && !customIcon) return;
-      const displayData = renderer.getNodeDisplayData?.(nodeId);
-      if (!displayData) return;
-      const point = renderer.framedGraphToViewport?.({
-        x: displayData.x,
-        y: displayData.y,
-      });
-      if (!point) return;
-      if (point.x < -30 || point.y < -30 || point.x > width + 30 || point.y > height + 30) return;
-
-      const rawNodeSize = Number(displayData.size) || Number(attrs.size) || 12;
-      const nodeSize = renderer.scaleSize?.(rawNodeSize) ?? rawNodeSize;
-
-      if (imageUrl) {
-        overlays.push({
-          id: nodeId,
-          x: point.x,
-          y: point.y,
-          size: Math.max(18, nodeSize * 2),
-          kind: "image",
-          imageUrl,
-          projectId: entity.project_id,
-        });
-        return;
-      }
-
+      if (!imageUrl) continue;
+      const rendered = viewportNode(renderer, entity.id);
+      if (!rendered) continue;
+      if (rendered.x < -30 || rendered.y < -30 || rendered.x > width + 30 || rendered.y > height + 30) continue;
       overlays.push({
-        id: nodeId,
-        x: point.x,
-        y: point.y,
-        size: Math.max(10, nodeSize * 1.35),
-        kind: "icon",
-        icon: customIcon!,
-        color: getContrastIconColor(
-          themedEntityColor(String(attrs.color ?? ""), APP_THEME),
-        ),
+        id: entity.id,
+        x: rendered.x,
+        y: rendered.y,
+        size: Math.max(18, rendered.size * 2 - 3),
+        imageUrl,
+        projectId: entity.project_id,
       });
-    });
+    }
 
-    setNodeVisualOverlays(overlays);
-  }, [entities, graph, hiddenNodeIds]);
+    setImageOverlays((current) => (current.length === 0 && overlays.length === 0 ? current : overlays));
+  }, [entities]);
 
   useEffect(() => {
-    const renderer = sigmaRef.current as (Sigma & {
-      on?: (event: string, handler: () => void) => void;
-      off?: (event: string, handler: () => void) => void;
-      getCamera: () => {
-        on?: (event: string, handler: () => void) => void;
-        off?: (event: string, handler: () => void) => void;
-      };
-    }) | null;
+    const renderer = sigmaRef.current;
     if (!renderer) return;
 
-    const refreshDomIcons = () => window.requestAnimationFrame(updateNodeVisualOverlays);
+    const refreshDomImages = () => window.requestAnimationFrame(updateImageOverlays);
     const camera = renderer.getCamera();
 
-    renderer.on?.("afterRender", refreshDomIcons);
-    camera.on?.("updated", refreshDomIcons);
-    window.addEventListener("resize", refreshDomIcons);
-    refreshDomIcons();
+    renderer.on("afterRender", refreshDomImages);
+    camera.on("updated", refreshDomImages);
+    window.addEventListener("resize", refreshDomImages);
+    refreshDomImages();
 
     return () => {
-      renderer.off?.("afterRender", refreshDomIcons);
-      camera.off?.("updated", refreshDomIcons);
-      window.removeEventListener("resize", refreshDomIcons);
+      renderer.off("afterRender", refreshDomImages);
+      camera.off("updated", refreshDomImages);
+      window.removeEventListener("resize", refreshDomImages);
     };
-  }, [updateNodeVisualOverlays]);
+  }, [updateImageOverlays, initSigma]);
 
   const handleMouseDownCapture = (event: React.MouseEvent<HTMLDivElement>) => {
     if (!wrapperRef.current || event.button !== 0) return;
@@ -790,32 +1094,32 @@ export function GraphCanvas() {
     const handleUp = () => {
       const box = selectionBox;
       const state = selectionStateRef.current;
-      const renderer = sigmaRef.current as Sigma & {
-        graphToViewport: (point: { x: number; y: number }) => {
-          x: number;
-          y: number;
-        };
-      };
-      if (box && state && renderer?.graphToViewport) {
+      const renderer = sigmaRef.current;
+      if (box && state && renderer) {
         const minX = Math.min(box.startX, box.x);
         const maxX = Math.max(box.startX, box.x);
         const minY = Math.min(box.startY, box.y);
         const maxY = Math.max(box.startY, box.y);
         const selected: string[] = [];
-        graph.forEachNode((node, attrs) => {
-          if (hiddenNodeIds.has(node)) return;
+        renderer.getGraph().forEachNode((node, attrs) => {
+          if (hiddenNodeIds.has(node) || attrs.collapsedInto) return;
           const viewport = renderer.graphToViewport({
             x: Number(attrs.x) || 0,
             y: Number(attrs.y) || 0,
           });
-          if (!viewport) return;
           if (
             viewport.x >= minX &&
             viewport.x <= maxX &&
             viewport.y >= minY &&
             viewport.y <= maxY
           ) {
-            selected.push(node);
+            const clusterId = clusterIdFromNodeKey(node);
+            if (clusterId) {
+              const cluster = clustersRef.current.find((c) => c.id === clusterId);
+              if (cluster) selected.push(...liveMembers(cluster, (id) => graph.hasNode(id)));
+            } else {
+              selected.push(node);
+            }
           }
         });
         if (selected.length > 0) {
@@ -846,45 +1150,32 @@ export function GraphCanvas() {
       style={{ minHeight: "400px" }}
       onMouseDownCapture={handleMouseDownCapture}
     >
-      <div ref={containerRef} className="absolute inset-0" />
+      <div ref={containerRef} className="absolute inset-0 font-sans" />
       <div className="pointer-events-none absolute inset-0 z-[30]">
-        {nodeVisualOverlays.map((overlay) => {
-          return (
-            <div
-              key={overlay.id}
-              className="absolute"
-              style={{
-                left: overlay.x,
-                top: overlay.y,
-                width: overlay.size,
-                height: overlay.size,
-                transform: "translate(-50%, -50%)",
-                color: overlay.kind === "icon" ? overlay.color : undefined,
-              }}
-            >
-              {overlay.kind === "image" ? (
-                <ProtectedMediaImage
-                  projectId={overlay.projectId}
-                  entityId={overlay.id}
-                  src={overlay.imageUrl}
-                  className="h-full w-full rounded-full border border-white/20 object-cover shadow-[0_0_0_1px_rgba(15,23,42,0.25)]"
-                />
-              ) : isCustomSvgIcon(overlay.icon) ? (
-                <img
-                  src={`/icons/${overlay.icon}.svg`}
-                  alt=""
-                  className="h-full w-full object-contain"
-                />
-              ) : (
-                <LazyLucideIcon name={overlay.icon} size={overlay.size} strokeWidth={2.25} />
-              )}
-            </div>
-          );
-        })}
+        {imageOverlays.map((overlay) => (
+          <div
+            key={overlay.id}
+            className="absolute"
+            style={{
+              left: overlay.x,
+              top: overlay.y,
+              width: overlay.size,
+              height: overlay.size,
+              transform: "translate(-50%, -50%)",
+            }}
+          >
+            <ProtectedMediaImage
+              projectId={overlay.projectId}
+              entityId={overlay.id}
+              src={overlay.imageUrl}
+              className="h-full w-full rounded-full object-cover"
+            />
+          </div>
+        ))}
       </div>
       {selectionBox && (
         <div
-          className="pointer-events-none absolute border border-action/70 bg-action/10"
+          className="pointer-events-none absolute border border-foreground/50 bg-foreground/5"
           style={{
             left: Math.min(selectionBox.startX, selectionBox.x),
             top: Math.min(selectionBox.startY, selectionBox.y),

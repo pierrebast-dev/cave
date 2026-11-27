@@ -4,6 +4,7 @@ import { useProjectStore } from "../stores/projectStore";
 import { useUIStore } from "../stores/uiStore";
 import { getSigmaRef } from "../stores/sigmaRef";
 import { viewForKey } from "../lib/views";
+import { fitGraphToView } from "../lib/graphCamera";
 
 /** True when the key event comes from a text field (shortcuts must not fire). */
 function isTyping(target: EventTarget | null): boolean {
@@ -96,7 +97,7 @@ export function useKeyboardShortcuts() {
         sigma?.getCamera().animatedUnzoom({ duration: 200 });
       } else if (e.key === "0") {
         e.preventDefault();
-        sigma?.getCamera().animatedReset({ duration: 200 });
+        fitGraphToView(sigma, { duration: 200 });
       } else if (e.key === "?") {
         e.preventDefault();
         ui.setShortcutsOpen(true);

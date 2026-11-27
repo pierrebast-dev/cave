@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, useEffect, useRef } from "react";
+import { lazy, Suspense, useState, useEffect } from "react";
 import {
   Trash2,
   Play,
@@ -12,14 +12,35 @@ import {
   Link2,
   Palette,
   ImageIcon,
+  Layers,
+  Network,
+  MousePointerClick,
+  ChevronDown,
+  LogOut,
 } from "lucide-react";
 import { toast } from "sonner";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useGraphStore } from "../stores/graphStore";
 import { useProjectStore } from "../stores/projectStore";
+import { useUIStore } from "../stores/uiStore";
+import { useClusterStore } from "../stores/clusterStore";
 import type { TransformInfo } from "../types/transform";
 import { api } from "../api/client";
 import { getSigmaRef } from "../stores/sigmaRef";
 import { resolveEntityIconName } from "../lib/entityIconRegistry";
+import { fitGraphToView } from "../lib/graphCamera";
+import { addToCluster, groupSelection, removeFromCluster, selectClusterMembers } from "../lib/clusterActions";
+import { clusterIndex } from "../lib/clusters";
 import { ENTITY_TYPE_META, EntityType } from "../types/entity";
 const ChangeIconDialog = lazy(() =>
   import("./ChangeIconDialog").then((module) => ({ default: module.ChangeIconDialog })),
@@ -31,32 +52,30 @@ const ChangePersonImageDialog = lazy(() =>
 );
 
 interface MenuState {
-  visible: boolean;
+  open: boolean;
   x: number;
   y: number;
-  type: "node" | "edge" | "stage";
+  type: "node" | "edge" | "stage" | "cluster";
   id: string | null;
 }
 
+/**
+ * Canvas right-click menu (graph nodes, edges, collapsed clusters, empty stage).
+ * Rendered as a shadcn DropdownMenu anchored at the cursor, so it shares the dark
+ * popover styling and gets real submenus ("Add to cluster ▸", transforms).
+ */
 export function ContextMenu() {
-  const [menu, setMenu] = useState<MenuState>({
-    visible: false,
-    x: 0,
-    y: 0,
-    type: "stage",
-    id: null,
-  });
+  const [menu, setMenu] = useState<MenuState>({ open: false, x: 0, y: 0, type: "stage", id: null });
   const [transforms, setTransforms] = useState<TransformInfo[]>([]);
-  const [showTransforms, setShowTransforms] = useState(false);
   const [runningTransform, setRunningTransform] = useState<string | null>(null);
   const [showChangeIcon, setShowChangeIcon] = useState(false);
   const [showChangeImage, setShowChangeImage] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
 
   const {
     entities,
+    edges,
     pinnedNodeIds,
-    removeEntity,
+    selectedNodeIds,
     removeEdge,
     selectNode,
     hideNode,
@@ -69,28 +88,26 @@ export function ContextMenu() {
     cancelConnectionDraft,
   } = useGraphStore();
   const { currentProject } = useProjectStore();
+  const clusters = useClusterStore((s) => s.clusters);
 
   const entity = menu.id && menu.type === "node" ? entities.get(menu.id) : null;
+  const edge = menu.id && menu.type === "edge" ? edges.get(menu.id) : null;
+  const menuCluster = menu.id && menu.type === "cluster" ? clusters.find((c) => c.id === menu.id) : undefined;
   const isPinned = Boolean(menu.id && pinnedNodeIds.has(menu.id));
   const isConnectionSource = Boolean(menu.id && connectionDraft.sourceId === menu.id);
   const isPersonNode = entity?.type === EntityType.Person;
-  const menuVisible = menu.visible;
-  const menuX = menu.x;
-  const menuY = menu.y;
+  // Right-clicking a node inside the selection acts on the whole selection.
+  const targetIds =
+    entity && selectedNodeIds.has(entity.id) && selectedNodeIds.size > 1 ? [...selectedNodeIds] : entity ? [entity.id] : [];
+  const entityCluster = entity ? clusterIndex(clusters).get(entity.id) : undefined;
 
   // Listen for context menu events from GraphCanvas
   useEffect(() => {
     const handler = (e: Event) => {
       const detail = (e as CustomEvent).detail;
-      setMenu({
-        visible: true,
-        x: detail.x,
-        y: detail.y,
-        type: detail.type,
-        id: detail.id,
-      });
-      setShowTransforms(false);
+      setMenu({ open: true, x: detail.x, y: detail.y, type: detail.type, id: detail.id });
       setRunningTransform(null);
+      setTransforms([]);
 
       // Fetch transforms if right-clicked a node
       if (detail.type === "node" && detail.id) {
@@ -105,92 +122,36 @@ export function ContextMenu() {
     return () => window.removeEventListener("ogi-context-menu", handler);
   }, []);
 
-  // Close on click outside or Escape
-  useEffect(() => {
-    if (!menu.visible) return;
+  const close = () => setMenu((m) => ({ ...m, open: false }));
 
-    const handleClick = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMenu((m) => ({ ...m, visible: false }));
-      }
-    };
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setMenu((m) => ({ ...m, visible: false }));
-      }
-    };
+  // Entities go through the shared confirmation dialog; edges are deleted directly (Ctrl+Z undoes).
+  const handleDeleteEntity = () => {
+    if (targetIds.length === 0) return;
+    useUIStore.getState().requestDelete(targetIds);
+  };
 
-    document.addEventListener("mousedown", handleClick);
-    document.addEventListener("keydown", handleKey);
-    return () => {
-      document.removeEventListener("mousedown", handleClick);
-      document.removeEventListener("keydown", handleKey);
-    };
-  }, [menu.visible]);
-
-  // Adjust menu position to stay within viewport
-  useEffect(() => {
-    if (!menuVisible || !menuRef.current) return;
-    const rect = menuRef.current.getBoundingClientRect();
-    let x = menuX;
-    let y = menuY;
-    if (rect.right > window.innerWidth) {
-      x = window.innerWidth - rect.width - 8;
-    }
-    if (rect.bottom > window.innerHeight) {
-      y = window.innerHeight - rect.height - 8;
-    }
-    if (x < 0) x = 8;
-    if (y < 0) y = 8;
-    if (x !== menuX || y !== menuY) {
-      setMenu((m) => ({ ...m, x, y }));
-    }
-  }, [menuVisible, menuX, menuY]);
-
-  const close = () => setMenu((m) => ({ ...m, visible: false }));
-
-  const handleDelete = async () => {
+  const handleDeleteEdge = async () => {
     if (!currentProject || !menu.id) return;
-    if (menu.type === "node") {
-      if (!window.confirm("Are you sure you want to delete this entity?")) return;
-      await removeEntity(currentProject.id, menu.id);
-      toast.success("Entity deleted");
-    } else if (menu.type === "edge") {
-      if (!window.confirm("Are you sure you want to delete this edge?")) return;
+    try {
       await removeEdge(currentProject.id, menu.id);
-      toast.success("Edge deleted");
+      toast.success("Relationship deleted", { description: "Undo with Ctrl+Z." });
+    } catch (e) {
+      toast.error(`Delete failed: ${e instanceof Error ? e.message : String(e)}`);
     }
-    close();
   };
 
   const handleCopyValue = () => {
     if (entity) {
-      navigator.clipboard.writeText(entity.value);
+      void navigator.clipboard.writeText(entity.value);
       toast.success("Copied to clipboard");
     }
-    close();
-  };
-
-  const handleSelectNode = () => {
-    if (menu.id && menu.type === "node") {
-      selectNode(menu.id);
-    }
-    close();
-  };
-
-  const handleFitToScreen = () => {
-    getSigmaRef()?.getCamera().animatedReset();
-    close();
   };
 
   const handleExpandNeighbors = async () => {
     if (!currentProject || !menu.id || menu.type !== "node") return;
     try {
       const before = useGraphStore.getState().entities.size;
-      const { entities: neighborEntities, edges: neighborEdges } = await api.graph.neighbors(
-        currentProject.id,
-        menu.id
-      );
+      const { entities: neighborEntities, edges: neighborEdges } = await api.graph.neighbors(currentProject.id, menu.id);
       const { addEntity, addEdge } = useGraphStore.getState();
       for (const item of neighborEntities) addEntity(currentProject.id, item);
       for (const item of neighborEdges) addEdge(currentProject.id, item);
@@ -199,8 +160,6 @@ export function ContextMenu() {
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       toast.error(`Failed to expand neighbors: ${msg}`);
-    } finally {
-      close();
     }
   };
 
@@ -208,40 +167,12 @@ export function ContextMenu() {
     if (!menu.id || menu.type !== "node") return;
     selectNode(menu.id);
     window.dispatchEvent(new CustomEvent("ogi-edit-properties", { detail: { entityId: menu.id } }));
-    close();
-  };
-
-  const handleHideNode = () => {
-    if (!currentProject || !menu.id || menu.type !== "node") return;
-    hideNode(currentProject.id, menu.id);
-    toast.success("Entity hidden");
-    close();
-  };
-
-  const handleHideConnectedEdges = () => {
-    if (!currentProject || !menu.id || menu.type !== "node") return;
-    hideConnectedEdges(currentProject.id, menu.id);
-    toast.success("Connected edges hidden");
-    close();
-  };
-
-  const handleHideEdge = () => {
-    if (!currentProject || !menu.id || menu.type !== "edge") return;
-    hideEdge(currentProject.id, menu.id);
-    toast.success("Edge hidden");
-    close();
   };
 
   const handleTogglePin = () => {
     if (!currentProject || !menu.id || menu.type !== "node") return;
-    if (isPinned) {
-      unpinNode(currentProject.id, menu.id);
-      toast.success("Node unpinned");
-    } else {
-      pinNode(currentProject.id, menu.id);
-      toast.success("Node pinned");
-    }
-    close();
+    if (isPinned) unpinNode(currentProject.id, menu.id);
+    else pinNode(currentProject.id, menu.id);
   };
 
   const handleStartConnection = () => {
@@ -254,19 +185,6 @@ export function ContextMenu() {
       selectNode(menu.id);
       toast.success("Connection mode started. Select a target node.");
     }
-    close();
-  };
-
-  const handleOpenChangeIcon = () => {
-    if (!menu.id || menu.type !== "node") return;
-    setShowChangeIcon(true);
-    close();
-  };
-
-  const handleOpenChangeImage = () => {
-    if (!menu.id || menu.type !== "node" || !isPersonNode) return;
-    setShowChangeImage(true);
-    close();
   };
 
   const handleSaveIcon = async (iconName: string) => {
@@ -274,9 +192,7 @@ export function ContextMenu() {
     try {
       const defaultIcon = ENTITY_TYPE_META[entity.type]?.icon ?? iconName;
       const normalizedIcon =
-        resolveEntityIconName(iconName) === resolveEntityIconName(defaultIcon)
-          ? defaultIcon
-          : iconName;
+        resolveEntityIconName(iconName) === resolveEntityIconName(defaultIcon) ? defaultIcon : iconName;
       const updated = await api.entities.update(currentProject.id, entity.id, { icon: normalizedIcon });
       const { entities: entityMap } = useGraphStore.getState();
       entityMap.set(updated.id, updated);
@@ -335,17 +251,11 @@ export function ContextMenu() {
       const run = await api.transforms.run(name, menu.id, currentProject.id);
       if (run.result) {
         const { addEntity, addEdge } = useGraphStore.getState();
-        for (const newEntity of run.result.entities) {
-          addEntity(currentProject.id, newEntity);
-        }
-        for (const newEdge of run.result.edges) {
-          addEdge(currentProject.id, newEdge);
-        }
+        for (const newEntity of run.result.entities) addEntity(currentProject.id, newEntity);
+        for (const newEdge of run.result.edges) addEdge(currentProject.id, newEdge);
         toast.success(`${name}: found ${run.result.entities.length} entities`);
       }
-      if (run.error) {
-        toast.error(`${name}: ${run.error}`);
-      }
+      if (run.error) toast.error(`${name}: ${run.error}`);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       toast.error(`Transform failed: ${msg}`);
@@ -355,144 +265,188 @@ export function ContextMenu() {
     }
   };
 
-  const itemClass =
-    "w-full flex items-center gap-2 px-3 py-1.5 text-xs text-text hover:bg-surface-hover text-left";
+  const subject = targetIds.length > 1 ? `${targetIds.length} entities` : null;
 
   return (
     <>
-      {menu.visible && (
-        <div
-          ref={menuRef}
-          className="fixed z-50 bg-surface border border-border rounded shadow-lg py-1 min-w-[180px] animate-fade-in"
-          style={{ left: menu.x, top: menu.y }}
+      <DropdownMenu open={menu.open} onOpenChange={(open) => setMenu((m) => ({ ...m, open }))} modal={false}>
+        <DropdownMenuTrigger asChild>
+          {/* Invisible anchor at the cursor. */}
+          <span
+            aria-hidden
+            className="pointer-events-none fixed size-0"
+            style={{ left: menu.x, top: menu.y }}
+          />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="start"
+          side="bottom"
+          sideOffset={2}
+          collisionPadding={8}
+          className="w-60 [&_[role=menuitem]]:py-1 [&_[role=menuitem]]:text-[13px]"
+          onCloseAutoFocus={(e) => e.preventDefault()}
         >
           {menu.type === "node" && entity && (
             <>
-          <div className="px-3 py-1 text-[10px] text-text-muted border-b border-border mb-1 truncate max-w-[240px]">
-            {entity.value}
-          </div>
+              <DropdownMenuLabel className="truncate text-xs font-normal text-muted-foreground">
+                {subject ?? entity.value}
+              </DropdownMenuLabel>
+              <DropdownMenuItem onSelect={() => selectNode(entity.id)}>
+                <MousePointerClick /> Select
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void handleExpandNeighbors()}>
+                <Network /> Expand neighbors
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={handleEditProperties}>
+                <Pencil /> Edit properties…
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={handleCopyValue}>
+                <Copy /> Copy value
+              </DropdownMenuItem>
 
-          <button onClick={handleSelectNode} className={itemClass}>
-            <Focus size={12} />
-            Select
-          </button>
-
-          <button onClick={handleExpandNeighbors} className={itemClass}>
-            <Focus size={12} />
-            Expand Neighbors
-          </button>
-
-                      <button onClick={handleEditProperties} className={itemClass}>
-              <Pencil size={12} />
-              Edit Properties...
-            </button>
-
-                      <button onClick={handleOpenChangeIcon} className={itemClass}>
-              <Palette size={12} />
-              Change Icon...
-            </button>
-
-          {isPersonNode && (
-            <button onClick={handleOpenChangeImage} className={itemClass}>
-              <ImageIcon size={12} />
-              Change Image...
-            </button>
-          )}
-
-                      <>
-              <button onClick={handleStartConnection} className={itemClass}>
-                <Link2 size={12} />
-                {isConnectionSource ? "Cancel Connection" : "Start Connection"}
-              </button>
-
-              <button onClick={handleTogglePin} className={itemClass}>
-                {isPinned ? <Unlock size={12} /> : <Lock size={12} />}
-                {isPinned ? "Unpin Node" : "Pin Node"}
-              </button>
-
-              <button onClick={handleHideNode} className={itemClass}>
-                <EyeOff size={12} />
-                Hide Selected Node
-              </button>
-
-              <button onClick={handleHideConnectedEdges} className={itemClass}>
-                <EyeOff size={12} />
-                Hide Connected Edges
-              </button>
-            </>
-
-          <button onClick={handleCopyValue} className={itemClass}>
-            <Copy size={12} />
-            Copy Value
-          </button>
-
-          {transforms.length > 0 && (
-            <>
-              <div className="border-t border-border my-1" />
-              {showTransforms ? (
-                transforms.map((t) => (
-                  <button
-                    key={t.name}
-                    onClick={() => handleRunTransform(t.name)}
-                    disabled={runningTransform !== null}
-                    className={`${itemClass} disabled:opacity-50`}
-                  >
-                    {runningTransform === t.name ? (
-                      <Loader2 size={12} className="animate-spin text-action" />
-                    ) : (
-                      <Play size={12} className="text-action shrink-0" />
-                    )}
-                    {t.display_name}
-                  </button>
-                ))
-              ) : (
-                <button
-                  onClick={() => setShowTransforms(true)}
-                  className={itemClass}
-                >
-                  <Play size={12} className="text-action shrink-0" />
-                  Run Transform...
-                </button>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => groupSelection(targetIds)}>
+                <Layers /> {targetIds.length > 1 ? "Group selection…" : "Group into cluster…"}
+              </DropdownMenuItem>
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>
+                  <Layers /> Add to cluster
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="w-48">
+                  {clusters.length === 0 ? (
+                    <DropdownMenuItem disabled>No clusters yet</DropdownMenuItem>
+                  ) : (
+                    clusters.map((cluster) => (
+                      <DropdownMenuItem
+                        key={cluster.id}
+                        disabled={targetIds.every((id) => cluster.entity_ids.includes(id))}
+                        onSelect={() => void addToCluster(cluster.id, targetIds)}
+                      >
+                        <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: cluster.color }} />
+                        <span className="truncate">{cluster.name}</span>
+                      </DropdownMenuItem>
+                    ))
+                  )}
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onSelect={() => groupSelection(targetIds)}>New cluster…</DropdownMenuItem>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+              {entityCluster && targetIds.length === 1 && (
+                <DropdownMenuItem onSelect={() => void removeFromCluster(entityCluster.id, [entity.id])}>
+                  <LogOut /> <span className="truncate">Remove from {entityCluster.name}</span>
+                </DropdownMenuItem>
               )}
-            </>
-          )}
 
-                      <>
-              <div className="border-t border-border my-1" />
-              <button onClick={handleDelete} className={`${itemClass} text-danger hover:text-danger`}>
-                <Trash2 size={12} />
-                Delete Entity
-              </button>
-            </>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={handleStartConnection}>
+                <Link2 /> {isConnectionSource ? "Cancel connection" : "Start connection"}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={handleTogglePin}>
+                {isPinned ? <Unlock /> : <Lock />} {isPinned ? "Unpin node" : "Pin node"}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => currentProject && hideNode(currentProject.id, entity.id)}>
+                <EyeOff /> Hide node
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => currentProject && hideConnectedEdges(currentProject.id, entity.id)}>
+                <EyeOff /> Hide connected edges
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setShowChangeIcon(true)}>
+                <Palette /> Change icon…
+              </DropdownMenuItem>
+              {isPersonNode && (
+                <DropdownMenuItem onSelect={() => setShowChangeImage(true)}>
+                  <ImageIcon /> Change image…
+                </DropdownMenuItem>
+              )}
+
+              {transforms.length > 0 && (
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger>
+                    <Play /> Run transform
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="max-h-72 w-60 overflow-y-auto">
+                    {transforms.map((t) => (
+                      <DropdownMenuItem
+                        key={t.name}
+                        disabled={runningTransform !== null}
+                        onSelect={(e) => {
+                          e.preventDefault();
+                          void handleRunTransform(t.name);
+                        }}
+                      >
+                        {runningTransform === t.name ? <Loader2 className="animate-spin" /> : <Play />}
+                        <span className="truncate">{t.display_name}</span>
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              )}
+
+              <DropdownMenuSeparator />
+              <DropdownMenuItem variant="destructive" onSelect={handleDeleteEntity}>
+                <Trash2 /> {subject ? `Delete ${subject}…` : "Delete entity…"}
+              </DropdownMenuItem>
             </>
           )}
 
           {menu.type === "edge" && (
             <>
-              <button onClick={handleHideEdge} className={itemClass}>
-                <EyeOff size={12} />
-                Hide Edge
-              </button>
+              {edge && (
+                <DropdownMenuLabel className="truncate text-xs font-normal text-muted-foreground">
+                  {edge.label || "Relationship"}
+                </DropdownMenuLabel>
+              )}
+              <DropdownMenuItem onSelect={() => currentProject && menu.id && hideEdge(currentProject.id, menu.id)}>
+                <EyeOff /> Hide edge
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem variant="destructive" onSelect={() => void handleDeleteEdge()}>
+                <Trash2 /> Delete relationship
+              </DropdownMenuItem>
+            </>
+          )}
 
-              <div className="border-t border-border my-1" />
-
-              <button onClick={handleDelete} className={`${itemClass} text-danger hover:text-danger`}>
-                <Trash2 size={12} />
-                Delete Edge
-              </button>
+          {menu.type === "cluster" && menuCluster && (
+            <>
+              <DropdownMenuLabel className="flex items-center gap-2 text-xs font-normal text-muted-foreground">
+                <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: menuCluster.color }} />
+                <span className="truncate">{menuCluster.name}</span>
+              </DropdownMenuLabel>
+              <DropdownMenuItem onSelect={() => selectClusterMembers(menuCluster.id)}>
+                <MousePointerClick /> Select members
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void useClusterStore.getState().setCollapsed(menuCluster.id, false)}>
+                <ChevronDown /> Expand cluster
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onSelect={() => useClusterStore.getState().openDialog({ kind: "rename", clusterId: menuCluster.id })}
+              >
+                <Pencil /> Rename…
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="destructive"
+                onSelect={() => useClusterStore.getState().openDialog({ kind: "delete", clusterId: menuCluster.id })}
+              >
+                <Trash2 /> Delete cluster…
+              </DropdownMenuItem>
             </>
           )}
 
           {menu.type === "stage" && (
             <>
-              <button onClick={handleFitToScreen} className={itemClass}>
-                <Focus size={12} />
-                Fit to Screen
-              </button>
+              <DropdownMenuItem onSelect={() => fitGraphToView(getSigmaRef())}>
+                <Focus /> Fit to screen
+              </DropdownMenuItem>
+              {selectedNodeIds.size > 0 && (
+                <DropdownMenuItem onSelect={() => groupSelection()}>
+                  <Layers /> Group selection ({selectedNodeIds.size})…
+                </DropdownMenuItem>
+              )}
             </>
           )}
-        </div>
-      )}
+        </DropdownMenuContent>
+      </DropdownMenu>
 
       <Suspense fallback={null}>
         <ChangeIconDialog
@@ -508,9 +462,7 @@ export function ContextMenu() {
         <ChangePersonImageDialog
           open={showChangeImage && isPersonNode}
           currentImageUrl={
-            typeof entity?.properties?.visual_image_url === "string"
-              ? entity.properties.visual_image_url
-              : ""
+            typeof entity?.properties?.visual_image_url === "string" ? entity.properties.visual_image_url : ""
           }
           projectId={currentProject?.id ?? null}
           entityId={entity?.id ?? null}

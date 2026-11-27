@@ -7,16 +7,38 @@ import { ENTITY_TYPE_META } from "../types/entity";
 import type { PropertyValue } from "../types/entity";
 import type { TransformInfo } from "../types/transform";
 import { api } from "../api/client";
-import { themedEntityColor, APP_THEME } from "../lib/graphTheme";
+import { Badge } from "@/components/ui/badge";
+import { CONFIDENCE_COLORS, CONFIDENCE_LABELS } from "../lib/graphTheme";
+import { useUIStore } from "../stores/uiStore";
+import { LazyLucideIcon } from "./LazyLucideIcon";
+import type { Confidence } from "../types/entity";
+
+/** Confidence as text + colour dot (never colour alone). */
+function ConfidenceBadge({ confidence }: { confidence: Confidence }) {
+  const color = CONFIDENCE_COLORS[confidence];
+  return (
+    <Badge
+      variant="outline"
+      className="gap-1.5 border-current/30 px-1.5 py-0 text-[11px] font-medium"
+      style={{ color }}
+      title={`Confidence: ${CONFIDENCE_LABELS[confidence]}`}
+    >
+      <span
+        className="size-1.5 rounded-full"
+        style={confidence === "speculative" ? { border: `1px dashed ${color}` } : { backgroundColor: color }}
+        aria-hidden
+      />
+      {CONFIDENCE_LABELS[confidence]}
+    </Badge>
+  );
+}
 
 export function EntityInspector() {
-  const resolvedTheme = APP_THEME;
   const {
     selectedNodeId,
     selectedEdgeId,
     entities,
     edges,
-    removeEntity,
     removeEdge,
     updateEdge,
     selectNode,
@@ -109,10 +131,10 @@ export function EntityInspector() {
     setShowAddProp(false);
   };
 
-  const handleDeleteEntity = async () => {
+  // Shared confirmation dialog (GlobalDialogs › DeleteConfirmDialog).
+  const handleDeleteEntity = () => {
     if (!currentProject || !entity) return;
-    if (!window.confirm("Are you sure you want to delete this entity?")) return;
-    await removeEntity(currentProject.id, entity.id);
+    useUIStore.getState().requestDelete([entity.id]);
   };
 
   const handleRunTransform = async (transformName: string) => {
@@ -307,12 +329,10 @@ export function EntityInspector() {
     <div className="flex flex-col h-full overflow-y-auto">
       <div className="p-3 border-b border-border">
         <div className="flex items-center justify-between mb-2">
-          <div className="flex items-center gap-2">
-            <div
-              className="w-3 h-3 rounded-full"
-              style={{ backgroundColor: meta ? themedEntityColor(meta.color, resolvedTheme) : undefined }}
-            />
+          <div className="flex min-w-0 items-center gap-2">
+            <LazyLucideIcon name={meta?.icon ?? "circle"} className="size-3.5 shrink-0 text-muted-foreground" />
             <span className="text-xs text-text-muted">{entity.type}</span>
+            {entity.confidence && <ConfidenceBadge confidence={entity.confidence} />}
           </div>
                       <button
               onClick={handleDeleteEntity}

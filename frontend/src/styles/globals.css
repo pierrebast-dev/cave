@@ -252,3 +252,51 @@
 ::-webkit-scrollbar-thumb:hover {
   background: var(--muted-foreground);
 }
+
+/* ── MapLibre controls, dark (docs/STEP4-SPEC.md §3 › Map) ───────────────
+   maplibre-gl.css ships light controls; restyle them to match the floating chrome.
+   The attribution stays visible (OSM / CARTO licence), just quieter. */
+.cave-map .maplibregl-ctrl-group {
+  background: var(--float-bg);
+  border: 1px solid var(--float-border);
+  border-radius: var(--radius-md, 8px);
+  box-shadow: none;
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+}
+.cave-map .maplibregl-ctrl-group button + button {
+  border-top: 1px solid var(--float-border);
+}
+.cave-map .maplibregl-ctrl-group button:not(:disabled):hover {
+  background-color: var(--accent);
+}
+.cave-map .maplibregl-ctrl button .maplibregl-ctrl-icon {
+  /* The bundled icons are dark SVGs: invert them to light grey. */
+  filter: invert(1) brightness(0.9);
+}
+.cave-map .maplibregl-ctrl-attrib,
+.cave-map .maplibregl-ctrl-attrib.maplibregl-compact {
+  background: var(--float-bg);
+  color: var(--muted-foreground);
+  border-radius: 6px;
+  font-size: 10px;
+}
+.cave-map .maplibregl-ctrl-attrib a {
+  color: var(--muted-foreground);
+}
+.cave-map .maplibregl-ctrl-attrib a:hover {
+  color: var(--foreground);
+}
+.cave-map .maplibregl-ctrl-attrib-button {
+  filter: invert(1) brightness(0.8);
+  background-color: transparent;
+}
+.cave-map .maplibregl-popup-content {
+  background: var(--popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--border);
+}
+/* Keep the attribution clear of the floating map dock (bottom-center). */
+.cave-map .maplibregl-ctrl-bottom-right {
+  bottom: 60px;
+}

@@ -13,6 +13,7 @@ import {
   Trash2,
   Play,
   RotateCcw,
+  Layers,
 } from "lucide-react";
 import { useProjectStore } from "../stores/projectStore";
 import { useGraphStore } from "../stores/graphStore";
@@ -28,6 +29,9 @@ import type { TransformInfo } from "../types/transform";
 import { toast } from "sonner";
 import { useTransformJobStore } from "../stores/transformJobStore";
 import { useUIStore } from "../stores/uiStore";
+import { useClusterStore } from "../stores/clusterStore";
+import { fitGraphToView } from "../lib/graphCamera";
+import { addToCluster, groupSelection } from "../lib/clusterActions";
 
 /**
  * Floating graph dock (bottom-center). Former OGI top toolbar: navigation,
@@ -65,6 +69,7 @@ export function GraphDock() {
   } = useGraphStore();
   const submitJob = useTransformJobStore((s) => s.submitJob);
   const requestDelete = useUIStore((s) => s.requestDelete);
+  const clusters = useClusterStore((s) => s.clusters);
   const [showHiddenItems, setShowHiddenItems] = useState(false);
   const [showDeclutter, setShowDeclutter] = useState(false);
   const [showBulkActions, setShowBulkActions] = useState(false);
@@ -82,7 +87,7 @@ export function GraphDock() {
     });
     if (currentProject) persistPositions(currentProject.id);
     getSigmaRef()?.refresh();
-    getSigmaRef()?.getCamera().animatedReset({ duration: 300 });
+    fitGraphToView(getSigmaRef());
   };
 
   const handleResetLayout = () => {
@@ -91,15 +96,14 @@ export function GraphDock() {
     applyGraphLayout(selectedLayout, graph, entities, { target: "all" });
     persistPositions(currentProject.id);
     getSigmaRef()?.refresh();
-    getSigmaRef()?.getCamera().animatedReset({ duration: 300 });
+    fitGraphToView(getSigmaRef());
   };
 
   const handleZoomIn = () =>
     getSigmaRef()?.getCamera().animatedZoom({ duration: 200 });
   const handleZoomOut = () =>
     getSigmaRef()?.getCamera().animatedUnzoom({ duration: 200 });
-  const handleFit = () =>
-    getSigmaRef()?.getCamera().animatedReset({ duration: 300 });
+  const handleFit = () => fitGraphToView(getSigmaRef());
   const hiddenEntities = [...manualHiddenNodeIds]
     .map((id) => entities.get(id))
     .filter((entity): entity is NonNullable<typeof entity> => Boolean(entity));
@@ -320,6 +324,34 @@ export function GraphDock() {
                         <EyeOff size={12} />
                         Hide selected
                       </button>
+                      <button
+                        onClick={() => {
+                          setShowBulkActions(false);
+                          groupSelection();
+                        }}
+                        className="w-full flex items-center gap-2 rounded px-2 py-1.5 text-xs text-text hover:bg-surface-hover"
+                      >
+                        <Layers size={12} />
+                        Group selection…
+                      </button>
+                      {clusters.length > 0 && (
+                        <div className="flex flex-wrap gap-1 px-2 pb-1">
+                          {clusters.map((cluster) => (
+                            <button
+                              key={cluster.id}
+                              onClick={() => {
+                                setShowBulkActions(false);
+                                void addToCluster(cluster.id, [...selectedNodeIds]);
+                              }}
+                              className="flex max-w-full items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] text-text-muted hover:bg-surface-hover hover:text-text"
+                              title={`Add selection to ${cluster.name}`}
+                            >
+                              <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: cluster.color }} />
+                              <span className="truncate">{cluster.name}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
                       <button
                         onClick={handleBulkTag}
                         className="w-full flex items-center gap-2 rounded px-2 py-1.5 text-xs text-text hover:bg-surface-hover"

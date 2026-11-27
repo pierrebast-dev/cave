@@ -6,6 +6,7 @@ import { Layout } from "./components/Layout";
 import { MyProjectsPage } from "./components/MyProjectsPage";
 import { useProjectStore } from "./stores/projectStore";
 import { useGraphStore } from "./stores/graphStore";
+import { useClusterStore } from "./stores/clusterStore";
 
 function WorkspaceView() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -23,6 +24,13 @@ function WorkspaceView() {
       loadGraph(currentProject.id);
     }
   }, [currentProject, loadGraph]);
+
+  // Clusters are loaded with the investigation (sidebar list + canvas halos).
+  const currentProjectId = currentProject?.id ?? null;
+  useEffect(() => {
+    if (currentProjectId) void useClusterStore.getState().load(currentProjectId);
+    else useClusterStore.getState().reset();
+  }, [currentProjectId]);
 
   if (loading) {
     return (

@@ -51,7 +51,8 @@ const PAD_X = 24;
 const AXIS_Y = STRIP_HEIGHT - 44; // axis line, tick labels below
 const DOT_R = 3;
 const DOT_STEP = 9; // vertical spacing of stacked dots
-const MAX_STACK = Math.floor((AXIS_Y - 64) / DOT_STEP);
+// Keep the tallest stack (+n label) clear of the dock at the top-right.
+const MAX_STACK = Math.min(8, Math.floor((AXIS_Y - 80) / DOT_STEP));
 const HANDLE_W = 8;
 const PLAY_MS = 900;
 

@@ -1,3 +1,5 @@
+import type { Confidence } from "../types/entity";
+
 /** Only the dark theme is used by the app; the light palette is kept for future theming. */
 export type ResolvedTheme = "dark" | "light";
 
@@ -8,7 +10,7 @@ export const APP_THEME: ResolvedTheme = "dark";
  * Colour stored on graph edges. Sigma draws on a canvas, so CSS theme tokens do not
  * reach it; renderers swap this value for the active theme's edge colour instead.
  */
-export const BASE_EDGE_COLOR = "#4b5563";
+export const BASE_EDGE_COLOR = "#48484A";
 
 export interface LabelStyle {
   color: string;
@@ -30,13 +32,13 @@ export interface GraphPalette {
 
 const DARK_PALETTE: GraphPalette = {
   theme: "dark",
-  label: "#e1e4ed",
+  label: "#E5E5EA",
   edge: BASE_EDGE_COLOR,
-  selectedEdge: "#60a5fa",
-  hoveredEdge: "#93c5fd",
-  selectedLabel: { color: "#111827", background: "#f3f4f6" },
-  pinnedLabel: { color: "#dbeafe", background: "#1e3a8a" },
-  connectionLabel: { color: "#fef3c7", background: "#92400e" },
+  selectedEdge: "#F5F5F7",
+  hoveredEdge: "#8E8E93",
+  selectedLabel: { color: "#0A0A0B", background: "#F5F5F7" },
+  pinnedLabel: { color: "#F5F5F7", background: "#2C2C2E" },
+  connectionLabel: { color: "#0A0A0B", background: "#F2C46D" },
   imageRing: "rgba(255,255,255,0.2)",
 };
 
@@ -128,4 +130,113 @@ export function themedEntityColor(color: string, theme: ResolvedTheme): string {
     lightEntityColors.set(color, themed);
   }
   return themed;
+}
+
+/* ── Step 4 graph look (docs/STEP4-SPEC.md §3) ──────────────────────────── */
+
+
+/** Node disc fill: entity-type colours are no longer used (colour = meaning only). */
+export const NODE_FILL = "#1F1F22";
+/** Default node ring, used when an entity has no confidence. */
+export const NODE_BORDER = "#3A3A3C";
+/** Monochrome node icon. */
+export const NODE_ICON = "#F5F5F7";
+export const NODE_HOVER_BORDER = "#8E8E93";
+export const NODE_SELECTED_BORDER = "#F5F5F7";
+/** Ring widths in screen pixels. */
+export const NODE_BORDER_WIDTH = 1.5;
+export const NODE_SELECTED_BORDER_WIDTH = 3;
+export const CLUSTER_BORDER_WIDTH = 2.5;
+
+export const EDGE_WIDTH = 1;
+export const STRONG_EDGE_WIDTH = 2.5;
+export const EDGE_LABEL_COLOR = "#8E8E93";
+
+/** Mirrors --confidence-* in styles/globals.css (canvas can't read CSS variables cheaply). */
+export const CONFIDENCE_COLORS: Record<Confidence, string> = {
+  confirmed: "#7FD49A",
+  probable: "#8AB4F8",
+  plausible: "#F2C46D",
+  speculative: "#8E8E93",
+};
+
+export const CONFIDENCE_LABELS: Record<Confidence, string> = {
+  confirmed: "Confirmed",
+  probable: "Probable",
+  plausible: "Plausible",
+  speculative: "Speculative",
+};
+
+export interface NodeRingStyle {
+  borderColor: string;
+  borderSize: number;
+  /** 1 = dashed ring (speculative), 0 = solid. */
+  dashed: number;
+}
+
+/** Ring of an entity node: confidence colour, white when selected, grey on hover. */
+export function nodeRingStyle(options: {
+  confidence?: Confidence | null;
+  selected?: boolean;
+  hovered?: boolean;
+}): NodeRingStyle {
+  const { confidence, selected = false, hovered = false } = options;
+  const dashed = confidence === "speculative" ? 1 : 0;
+  if (selected) return { borderColor: NODE_SELECTED_BORDER, borderSize: NODE_SELECTED_BORDER_WIDTH, dashed: 0 };
+  if (hovered) return { borderColor: NODE_HOVER_BORDER, borderSize: NODE_BORDER_WIDTH, dashed };
+  const borderColor = confidence ? CONFIDENCE_COLORS[confidence] ?? NODE_BORDER : NODE_BORDER;
+  return { borderColor, borderSize: NODE_BORDER_WIDTH, dashed };
+}
+
+export interface EdgeStyle {
+  color: string;
+  size: number;
+}
+
+/**
+ * Edge line: thin mid grey; speculative edges lighter (Sigma 3 has no dashed edge
+ * program); `strong` (step 6 entity resolution) thicker; hover/selection brighter.
+ */
+export function edgeStyle(options: {
+  confidence?: Confidence | null;
+  strong?: boolean;
+  hovered?: boolean;
+  selected?: boolean;
+}): EdgeStyle {
+  const { confidence, strong = false, hovered = false, selected = false } = options;
+  const base = strong ? STRONG_EDGE_WIDTH : EDGE_WIDTH;
+  if (selected) return { color: NODE_SELECTED_BORDER, size: base + 1 };
+  if (hovered) return { color: NODE_HOVER_BORDER, size: base + 1 };
+  if (confidence === "speculative") return { color: withAlpha(BASE_EDGE_COLOR, 0x80), size: base };
+  return { color: BASE_EDGE_COLOR, size: base };
+}
+
+/** Edge labels are shown on hover only: the edge itself, or an edge of the hovered/selected node. */
+export function isEdgeLabelVisible(options: {
+  edgeId: string;
+  source: string;
+  target: string;
+  hoveredEdgeId?: string | null;
+  selectedEdgeId?: string | null;
+  hoveredNodeId?: string | null;
+  selectedNodeIds?: ReadonlySet<string>;
+}): boolean {
+  const { edgeId, source, target, hoveredEdgeId, selectedEdgeId, hoveredNodeId, selectedNodeIds } = options;
+  if (edgeId === hoveredEdgeId || edgeId === selectedEdgeId) return true;
+  if (hoveredNodeId && (source === hoveredNodeId || target === hoveredNodeId)) return true;
+  return Boolean(selectedNodeIds && (selectedNodeIds.has(source) || selectedNodeIds.has(target)));
+}
+
+/** `#RRGGBB` + alpha byte → `#RRGGBBAA`; other formats are returned unchanged. */
+export function withAlpha(color: string, alpha: number): string {
+  if (!/^#[0-9a-f]{6}$/i.test(color)) return color;
+  const byte = Math.max(0, Math.min(255, Math.round(alpha)));
+  return `${color}${byte.toString(16).padStart(2, "0")}`;
+}
+
+/** `#RRGGBB` → `rgba(r, g, b, a)` for 2D canvas fills (cluster halos). */
+export function hexToRgba(color: string, alpha: number): string {
+  const rgb = parseHexColor(color);
+  if (!rgb) return color;
+  return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`;
 }

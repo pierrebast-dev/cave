@@ -1,44 +1,33 @@
 import { describe, expect, it } from "vitest";
 
-import { defaultBasemap, getBasemapOptions } from "./basemaps";
-
-function allTileUrls(cartoApiKey: string | undefined): string[] {
-  return getBasemapOptions(cartoApiKey).flatMap((option) => option.source.tiles ?? []);
-}
+import { baseStyleUrl, DARK_MATTER_STYLE_URL, defaultBasemap, getBasemapOptions } from "./basemaps";
 
 describe("getBasemapOptions", () => {
-  it("leaves CARTO out without a key, since keyless CARTO tiles are watermarked", () => {
-    const options = getBasemapOptions(undefined);
+  it("opens on the keyless CARTO Dark Matter vector style", () => {
+    const options = getBasemapOptions();
 
-    expect(options[0].id).toBe("darkGray");
-    expect(options.map((option) => option.id)).not.toContain("dark");
-    expect(allTileUrls(undefined).some((url) => url.includes("cartocdn.com"))).toBe(false);
+    expect(options[0]).toMatchObject({ id: "darkMatter", kind: "style", styleUrl: DARK_MATTER_STYLE_URL });
+    expect(DARK_MATTER_STYLE_URL).toBe("https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json");
+    expect(baseStyleUrl(options)).toBe(DARK_MATTER_STYLE_URL);
   });
 
-  it("offers CARTO first and sends the key on every CARTO tile when a key is set", () => {
-    const options = getBasemapOptions("abc 123&x");
-    const cartoUrls = allTileUrls("abc 123&x").filter((url) => url.includes("cartocdn.com"));
+  it("never sends an API key to any provider", () => {
+    const tiles = getBasemapOptions().flatMap((option) => (option.kind === "raster" ? (option.source.tiles ?? []) : []));
 
-    expect(options[0].id).toBe("dark");
-    expect(options.map((option) => option.id)).toContain("darkMinimal");
-    expect(cartoUrls.length).toBeGreaterThan(0);
-    cartoUrls.forEach((url) => expect(url.endsWith("?key=abc%20123%26x")).toBe(true));
+    expect(tiles.length).toBeGreaterThan(0);
+    tiles.forEach((url) => expect(url).not.toMatch(/[?&]key=/));
+  });
+
+  it("keeps an attribution on every raster basemap", () => {
+    for (const option of getBasemapOptions()) {
+      if (option.kind === "raster") expect(option.source.attribution).toBeTruthy();
+    }
   });
 
   it("opens on a basemap that matches the theme", () => {
-    const keyless = getBasemapOptions(undefined);
-    const withKey = getBasemapOptions("k");
+    const options = getBasemapOptions();
 
-    expect(defaultBasemap(keyless, "dark")).toBe("darkGray");
-    expect(defaultBasemap(keyless, "light")).toBe("light");
-    expect(defaultBasemap(withKey, "dark")).toBe("dark");
-    expect(defaultBasemap(withKey, "light")).toBe("cartoLight");
-  });
-
-  it("never sends the CARTO key to other providers", () => {
-    const otherUrls = allTileUrls("secret").filter((url) => !url.includes("cartocdn.com"));
-
-    expect(otherUrls.length).toBeGreaterThan(0);
-    otherUrls.forEach((url) => expect(url).not.toContain("secret"));
+    expect(defaultBasemap(options, "dark")).toBe("darkMatter");
+    expect(defaultBasemap(options, "light")).toBe("light");
   });
 });

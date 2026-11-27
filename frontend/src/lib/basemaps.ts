@@ -2,41 +2,41 @@ import type { RasterSourceSpecification } from "maplibre-gl";
 
 import type { ResolvedTheme } from "./graphTheme";
 
-export type Basemap = "dark" | "darkGray" | "darkMinimal" | "cartoLight" | "light" | "lightDetail" | "sat";
+export type Basemap = "darkMatter" | "darkGray" | "light" | "lightDetail" | "sat";
 
-export interface BasemapOption {
-  id: Basemap;
-  label: string;
-  source: RasterSourceSpecification;
-}
+/** CARTO Dark Matter vector style: public, no API key; its sources carry the OSM + CARTO attribution. */
+export const DARK_MATTER_STYLE_URL = "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json";
+
+/**
+ * A basemap is either the vector style the map is created with (`style`), or a raster
+ * layer drawn over it (`raster`). Switching basemaps only toggles raster layer
+ * visibility, so the data layers added on top survive (no `setStyle`).
+ */
+export type BasemapOption =
+  | { id: Basemap; label: string; kind: "style"; styleUrl: string }
+  | { id: Basemap; label: string; kind: "raster"; source: RasterSourceSpecification };
 
 function rasterSource(tiles: string[], attribution: string): RasterSourceSpecification {
   return { type: "raster", tiles, tileSize: 256, attribution };
 }
 
-/** CARTO serves an "API key required" watermark to keyless requests, so it needs a key. */
-function cartoSource(style: string, apiKey: string): RasterSourceSpecification {
-  const key = encodeURIComponent(apiKey);
-  return rasterSource(
-    ["a", "b"].map((host) => `https://${host}.basemaps.cartocdn.com/${style}/{z}/{x}/{y}.png?key=${key}`),
-    "&copy; OpenStreetMap Contributors, &copy; CARTO",
-  );
-}
-
-/** The selectable basemaps, default first. CARTO styles are offered only when a key is configured. */
-export function getBasemapOptions(cartoApiKey: string | undefined): BasemapOption[] {
-  const esriDarkGray: BasemapOption = {
-    id: "darkGray",
-    label: "Esri Dark Gray",
-    source: rasterSource(
-      ["https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"],
-      "Tiles &copy; Esri",
-    ),
-  };
-  const others: BasemapOption[] = [
+/** The selectable basemaps, default (CARTO Dark Matter) first. None needs a key. */
+export function getBasemapOptions(): BasemapOption[] {
+  return [
+    { id: "darkMatter", label: "CARTO Dark Matter", kind: "style", styleUrl: DARK_MATTER_STYLE_URL },
+    {
+      id: "darkGray",
+      label: "Esri Dark Gray",
+      kind: "raster",
+      source: rasterSource(
+        ["https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"],
+        "Tiles &copy; Esri",
+      ),
+    },
     {
       id: "light",
       label: "OSM Standard",
+      kind: "raster",
       source: rasterSource(
         ["https://a.tile.openstreetmap.org/{z}/{x}/{y}.png", "https://b.tile.openstreetmap.org/{z}/{x}/{y}.png"],
         "&copy; OpenStreetMap Contributors",
@@ -45,6 +45,7 @@ export function getBasemapOptions(cartoApiKey: string | undefined): BasemapOptio
     {
       id: "lightDetail",
       label: "OSM Humanitarian",
+      kind: "raster",
       source: rasterSource(
         ["https://a.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png"],
         "&copy; OpenStreetMap Contributors, Humanitarian OpenStreetMap Team",
@@ -53,31 +54,30 @@ export function getBasemapOptions(cartoApiKey: string | undefined): BasemapOptio
     {
       id: "sat",
       label: "Satellite (Esri)",
+      kind: "raster",
       source: rasterSource(
         ["https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],
         "Tiles &copy; Esri",
       ),
     },
   ];
-  if (!cartoApiKey) return [esriDarkGray, ...others];
-  return [
-    { id: "dark", label: "CARTO Dark", source: cartoSource("dark_all", cartoApiKey) },
-    esriDarkGray,
-    { id: "darkMinimal", label: "CARTO Dark Minimal", source: cartoSource("dark_nolabels", cartoApiKey) },
-    { id: "cartoLight", label: "CARTO Light", source: cartoSource("light_all", cartoApiKey) },
-    ...others,
-  ];
 }
 
 const PREFERRED_BASEMAPS: Record<ResolvedTheme, Basemap[]> = {
-  dark: ["dark", "darkGray"],
-  light: ["cartoLight", "light"],
+  dark: ["darkMatter", "darkGray"],
+  light: ["light"],
 };
 
 /** The basemap the map opens on for a theme, out of the ones on offer. */
 export function defaultBasemap(options: BasemapOption[], theme: ResolvedTheme): Basemap {
   const available = new Set(options.map((option) => option.id));
   return PREFERRED_BASEMAPS[theme].find((id) => available.has(id)) ?? options[0].id;
+}
+
+/** The vector style the map is created with (the first `style` option). */
+export function baseStyleUrl(options: BasemapOption[]): string {
+  const style = options.find((option) => option.kind === "style");
+  return style && style.kind === "style" ? style.styleUrl : DARK_MATTER_STYLE_URL;
 }
 
 export function basemapLayerId(id: Basemap): string {

@@ -1,11 +1,12 @@
 import { useEffect, useMemo } from "react";
 import { useNavigate } from "react-router";
-import { Check, Folder, Layers, Plus } from "lucide-react";
+import { Check, Folder, Plus } from "lucide-react";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { Button } from "@/components/ui/button";
 import { EntityPalette } from "@/components/EntityPalette";
 import { LazyLucideIcon } from "@/components/LazyLucideIcon";
+import { ClusterList } from "@/components/shell/ClusterPanel";
 import { useGraphStore } from "@/stores/graphStore";
 import { useProjectStore } from "@/stores/projectStore";
 import { ENTITY_TYPE_META, type EntityType } from "@/types/entity";
@@ -72,18 +73,6 @@ function InvestigationList() {
   );
 }
 
-/** Named clusters arrive in step 4; this keeps the slot and its empty state. */
-function ClusterList() {
-  return (
-    <section aria-label="Clusters" className="py-2">
-      <SectionTitle>Clusters</SectionTitle>
-      <div className="flex items-center gap-2 px-4 py-1.5 text-[13px] text-muted-foreground">
-        <Layers className="size-4 shrink-0" />
-        <span>No clusters yet.</span>
-      </div>
-    </section>
-  );
-}
 
 /** Entity type filter: one row per type present in the graph, with counts. */
 function TypeFilter() {
@@ -160,7 +149,7 @@ export function LeftSidebar() {
       <ScrollArea className="min-h-0 flex-[0_1_auto]">
         <InvestigationList />
         <Separator />
-        <ClusterList />
+        <ClusterList title={(action) => <SectionTitle action={action}>Clusters</SectionTitle>} />
         <Separator />
         <TypeFilter />
       </ScrollArea>

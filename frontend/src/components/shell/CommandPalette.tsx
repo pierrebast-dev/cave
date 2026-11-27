@@ -6,6 +6,7 @@ import {
   FolderOpen,
   Keyboard,
   KeyRound,
+  Layers,
   PanelLeft,
   PanelRight,
   Redo2,
@@ -28,6 +29,8 @@ import { useProjectStore } from "@/stores/projectStore";
 import { useUIStore } from "@/stores/uiStore";
 import { getSigmaRef } from "@/stores/sigmaRef";
 import { matchesEntitySearch } from "@/lib/entitySearch";
+import { groupSelection, selectClusterMembers } from "@/lib/clusterActions";
+import { useClusterStore } from "@/stores/clusterStore";
 import { MOD_KEY, VIEWS } from "@/lib/views";
 import { ENTITY_TYPE_META, type EntityType } from "@/types/entity";
 
@@ -61,6 +64,8 @@ export function CommandPalette() {
   const selectNode = useGraphStore((s) => s.selectNode);
   const performUndo = useGraphStore((s) => s.performUndo);
   const performRedo = useGraphStore((s) => s.performRedo);
+  const selectionSize = useGraphStore((s) => s.selectedNodeIds.size);
+  const clusters = useClusterStore((s) => s.clusters);
 
   // Own filtering (cmdk's would render every entity): cap the list size.
   const entityHits = useMemo(() => {
@@ -86,6 +91,16 @@ export function CommandPalette() {
   };
 
   const actions = [
+    ...(selectionSize > 0
+      ? [
+          {
+            label: `Group selection (${selectionSize})`,
+            icon: Layers,
+            shortcut: undefined as string | undefined,
+            onSelect: () => groupSelection(),
+          },
+        ]
+      : []),
     { label: "Toggle sidebar", icon: PanelLeft, onSelect: toggleLeft },
     { label: "Toggle inspector", icon: PanelRight, onSelect: () => toggleRight("inspector") },
     { label: "Open agent panel", icon: Bot, onSelect: () => toggleRight("agent") },
@@ -107,6 +122,8 @@ export function CommandPalette() {
     },
     { label: "All investigations", icon: FolderOpen, onSelect: () => navigate("/") },
   ].filter((a) => matches(a.label));
+
+  const clusterHits = clusters.filter((c) => matches(c.name) || matches(`cluster ${c.name}`)).slice(0, 8);
 
   const views = VIEWS.filter((v) => matches(v.label) || matches(`${v.label} view`));
 
@@ -153,6 +170,27 @@ export function CommandPalette() {
                 />
                 <span className="truncate font-mono text-[13px]">{e.value}</span>
                 <span className="ml-auto shrink-0 text-xs text-muted-foreground">{e.type}</span>
+              </CommandItem>
+            ))}
+          </CommandGroup>
+        )}
+
+        {q && clusterHits.length > 0 && (
+          <CommandGroup heading="Clusters">
+            {clusterHits.map((c) => (
+              <CommandItem
+                key={c.id}
+                value={`cluster:${c.id}`}
+                onSelect={() =>
+                  run(() => {
+                    setCenterView("graph");
+                    selectClusterMembers(c.id);
+                  })
+                }
+              >
+                <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: c.color }} aria-hidden />
+                <span className="truncate">{c.name}</span>
+                <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">{c.entity_ids.length}</span>
               </CommandItem>
             ))}
           </CommandGroup>
