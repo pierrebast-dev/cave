@@ -8,6 +8,8 @@ from ogi.api import (
     investigations,
     notes,
     relationships,
+    resolution,
+    search,
     sources,
     api_keys,
     edges,
@@ -54,6 +56,12 @@ _http_router.include_router(investigation_events.router)
 # Step 4: clusters, same handlers under both prefixes (docs/STEP4-SPEC.md §1).
 _http_router.include_router(clusters.router)
 _http_router.include_router(clusters.projects_router)
+# Step 6: entity resolution + full-text search (docs/STEP6-SPEC.md).
+_http_router.include_router(resolution.router)
+_http_router.include_router(resolution.projects_router)
+_http_router.include_router(search.router)
+_http_router.include_router(search.projects_router)
+_http_router.include_router(search.global_router)
 
 api_router.include_router(_http_router)
 # The WebSocket checks ?token= itself (browsers cannot set headers on WS).

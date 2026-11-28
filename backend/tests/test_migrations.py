@@ -134,7 +134,7 @@ def test_startup_upgrades_legacy_sqlite_file_without_alembic_version(tmp_path) -
     projects = con.execute("SELECT count(*) FROM projects").fetchone()[0]
     con.close()
     assert "confidence" in columns
-    assert version == "0004_agent_pipeline"
+    assert version == "0005_resolution"
     assert projects == 1
 
 
@@ -150,5 +150,5 @@ def test_startup_stamps_new_sqlite_file_at_head(tmp_path) -> None:
     script = "import asyncio; from ogi.db import database as d; asyncio.run(d.init_db()); asyncio.run(d.close_db())"
     subprocess.run([sys.executable, "-c", script], cwd=backend, env=env, check=True, capture_output=True)
     con = sqlite3.connect(db_path)
-    assert con.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0004_agent_pipeline"
+    assert con.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0005_resolution"
     con.close()

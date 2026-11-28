@@ -19,6 +19,7 @@ import ogi.models.note  # noqa: F401
 import ogi.models.source  # noqa: F401
 import ogi.models.investigation_event  # noqa: F401
 import ogi.models.cluster  # noqa: F401
+import ogi.models.resolution  # noqa: F401
 import ogi.agent.models  # noqa: F401
 import ogi.agent.settings_models  # noqa: F401
 
@@ -85,6 +86,12 @@ async def init_db() -> None:
             await conn.run_sync(SQLModel.metadata.create_all)
         if sqlite_state == "new":
             await asyncio.to_thread(alembic_runner.stamp_head)
+
+        # Step 6: FTS5 search index + sync triggers (created/rebuilt when missing or stale).
+        from ogi.store.search_store import ensure_search_index
+
+        async with engine.begin() as conn:
+            await ensure_search_index(conn)
 
     async_session_maker = async_sessionmaker(
         engine, class_=AsyncSession, expire_on_commit=False
