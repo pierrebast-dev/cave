@@ -7,6 +7,7 @@ import { MyProjectsPage } from "./components/MyProjectsPage";
 import { useProjectStore } from "./stores/projectStore";
 import { useGraphStore } from "./stores/graphStore";
 import { useClusterStore } from "./stores/clusterStore";
+import { useResolutionStore } from "./stores/resolutionStore";
 
 function WorkspaceView() {
   const { projectId } = useParams<{ projectId: string }>();
@@ -30,6 +31,9 @@ function WorkspaceView() {
   useEffect(() => {
     if (currentProjectId) void useClusterStore.getState().load(currentProjectId);
     else useClusterStore.getState().reset();
+    // Step 6: matches drive the thick "strong link" edges on the graph.
+    if (currentProjectId) void useResolutionStore.getState().load(currentProjectId);
+    else useResolutionStore.getState().reset();
   }, [currentProjectId]);
 
   if (loading) {

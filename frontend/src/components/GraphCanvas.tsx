@@ -5,6 +5,8 @@ import type { NodeDisplayData } from "sigma/types";
 import { useGraphStore } from "../stores/graphStore";
 import { useProjectStore } from "../stores/projectStore";
 import { useClusterStore } from "../stores/clusterStore";
+import { useResolutionStore } from "../stores/resolutionStore";
+import { pairKey } from "../lib/resolution";
 import { setSigmaRef } from "../stores/sigmaRef";
 import { setGraphExportHandler } from "../stores/graphExport";
 import { applyGraphLayout } from "../lib/graphLayouts";
@@ -285,6 +287,7 @@ export function GraphCanvas() {
   } = useGraphStore();
   const { currentProject } = useProjectStore();
   const clusters = useClusterStore((s) => s.clusters);
+  const strongPairs = useResolutionStore((s) => s.strongPairs);
   const setClusterCollapsed = useClusterStore((s) => s.setCollapsed);
   const resolvedTheme = APP_THEME;
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
@@ -937,8 +940,11 @@ export function GraphCanvas() {
       }
 
       const model = synthetic ? undefined : edges.get(edge);
-      // `strong` hook (step 6 entity resolution): graph attribute or edge property.
-      const strong = Boolean((data as { strong?: boolean }).strong ?? model?.properties?.strong === true);
+      // Step 6 entity resolution: thicker edge when its two ends are a strong match
+      // (or when the graph attribute / edge property says so).
+      const strong =
+        strongPairs.has(pairKey(src, tgt)) ||
+        Boolean((data as { strong?: boolean }).strong ?? model?.properties?.strong === true);
       const selected = selectedEdgeId === edge;
       const hovered = hoveredEdgeId === edge;
       const style = edgeStyle({ confidence: model?.confidence ?? null, strong, hovered, selected });
@@ -976,6 +982,7 @@ export function GraphCanvas() {
     entities,
     edges,
     clusters,
+    strongPairs,
     connectionDraft,
     resolvedTheme,
     collapsedKey,

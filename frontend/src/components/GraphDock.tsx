@@ -14,6 +14,7 @@ import {
   Play,
   RotateCcw,
   Layers,
+  ScanSearch,
 } from "lucide-react";
 import { useProjectStore } from "../stores/projectStore";
 import { useGraphStore } from "../stores/graphStore";
@@ -30,6 +31,7 @@ import { toast } from "sonner";
 import { useTransformJobStore } from "../stores/transformJobStore";
 import { useUIStore } from "../stores/uiStore";
 import { useClusterStore } from "../stores/clusterStore";
+import { useResolutionStore } from "../stores/resolutionStore";
 import { fitGraphToView } from "../lib/graphCamera";
 import { addToCluster, groupSelection } from "../lib/clusterActions";
 
@@ -70,6 +72,8 @@ export function GraphDock() {
   const submitJob = useTransformJobStore((s) => s.submitJob);
   const requestDelete = useUIStore((s) => s.requestDelete);
   const clusters = useClusterStore((s) => s.clusters);
+  const openMatches = useResolutionStore((s) => s.setDialogOpen);
+  const matchCount = useResolutionStore((s) => s.matches.length);
   const [showHiddenItems, setShowHiddenItems] = useState(false);
   const [showDeclutter, setShowDeclutter] = useState(false);
   const [showBulkActions, setShowBulkActions] = useState(false);
@@ -232,6 +236,20 @@ export function GraphDock() {
             title="Fit to screen (0)"
           >
             <Focus size={14} />
+          </button>
+          {/* Step 6: entity resolution */}
+          <button
+            onClick={() => openMatches(true)}
+            className="relative p-1.5 text-text-muted hover:text-text hover:bg-surface-hover rounded"
+            title="Find matches (duplicates, shared attributes)"
+            aria-label="Find matches"
+          >
+            <ScanSearch size={14} />
+            {matchCount > 0 && (
+              <span className="absolute -right-0.5 -top-0.5 min-w-3.5 rounded-full bg-foreground px-0.5 text-center font-mono text-[9px] leading-3.5 text-background">
+                {matchCount > 99 ? "99+" : matchCount}
+              </span>
+            )}
           </button>
 
           <div className="w-px h-4 bg-border" />

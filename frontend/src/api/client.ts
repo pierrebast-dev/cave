@@ -3,6 +3,7 @@ import type { Entity, EntityCreate, EntityUpdate, EntityTypeDocumentation, Entit
 import type { Edge, EdgeCreate, EdgeUpdate } from "../types/edge";
 import type { GraphData } from "../types/graph";
 import type { Cluster, ClusterCreate, ClusterUpdate } from "../types/cluster";
+import type { MatchList, MergeResponse, SearchResponse } from "../types/resolution";
 import type { TransformDocumentation, TransformInfo, TransformRun, TransformConfig, TransformSettingsResponse } from "../types/transform";
 import type { AuditLogEntry, LocationAggregate, ProjectEventsResponse } from "../types/eventing";
 import type { TimelineResponse } from "../types/timeline";
@@ -249,6 +250,35 @@ export const api = {
       request<void>(`/projects/${projectId}/edges/${edgeId}`, {
         method: "DELETE",
       }),
+  },
+
+  // Step 6: entity resolution (docs/STEP6-SPEC.md §1).
+  resolution: {
+    matches: (projectId: string, minScore?: number) =>
+      request<MatchList>(
+        `/projects/${projectId}/resolution/matches${minScore !== undefined ? `?min_score=${minScore}` : ""}`,
+      ),
+    dismiss: (projectId: string, entityIds: [string, string]) =>
+      request<void>(`/projects/${projectId}/resolution/dismissals`, {
+        method: "POST",
+        body: JSON.stringify({ entity_ids: entityIds }),
+      }),
+    clearDismissals: (projectId: string) =>
+      request<void>(`/projects/${projectId}/resolution/dismissals`, { method: "DELETE" }),
+    merge: (projectId: string, keepId: string, mergeIds: string[]) =>
+      request<MergeResponse>(`/projects/${projectId}/resolution/merge`, {
+        method: "POST",
+        body: JSON.stringify({ keep_id: keepId, merge_ids: mergeIds }),
+      }),
+  },
+
+  // Step 6: full-text search (docs/STEP6-SPEC.md §2).
+  search: {
+    project: (projectId: string, q: string, options: { limit?: number; kinds?: string[]; signal?: AbortSignal } = {}) => {
+      const params = new URLSearchParams({ q, limit: String(options.limit ?? 20) });
+      if (options.kinds?.length) params.set("kinds", options.kinds.join(","));
+      return request<SearchResponse>(`/projects/${projectId}/search?${params}`, { signal: options.signal });
+    },
   },
 
   // Step 4 clusters (docs/STEP4-SPEC.md §1)

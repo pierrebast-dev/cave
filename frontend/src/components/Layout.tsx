@@ -12,6 +12,7 @@ import { LeftSidebar } from "./shell/LeftSidebar";
 import { RightPanel } from "./shell/RightPanel";
 import { CommandPalette } from "./shell/CommandPalette";
 import { GlobalDialogs } from "./shell/GlobalDialogs";
+import { MatchesDialog } from "./shell/MatchesDialog";
 import { useKeyboardShortcuts } from "../hooks/useKeyboardShortcuts";
 import { useGraphStore } from "../stores/graphStore";
 import { useUIStore } from "../stores/uiStore";
@@ -81,6 +82,7 @@ export function Layout() {
 
         <CommandPalette />
         <GlobalDialogs />
+        <MatchesDialog />
         <ContextMenu />
         <CreateConnectionDialog />
       </div>
