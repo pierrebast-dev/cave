@@ -418,7 +418,6 @@ Database schema: SQLite creates it at startup. Alembic migrations
 | | New UI: shadcn/ui, dark monochrome theme, 3-column layout |
 
 All 26 upstream transforms, the graph analysis, the map and import/export are kept.
-The rework plan is in [CUT-PLAN.md](CUT-PLAN.md).
 
 ## License
 

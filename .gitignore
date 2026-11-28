@@ -74,3 +74,8 @@ backend/media/
 # Cave specs are part of the repo
 !docs/API-SPEC-v1.md
 !docs/STEP4-SPEC.md
+
+# Private notes and plans (kept local, never pushed)
+links.txt
+PLAN.md
+CUT-PLAN.md
