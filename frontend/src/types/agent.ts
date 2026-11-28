@@ -7,13 +7,15 @@ export type AgentRunStatus =
   | "cancelled";
 
 export type AgentStepType =
-  | "think"
+  | "plan"
   | "tool_call"
   | "tool_result"
+  | "summary"
+  // Legacy values from the former free ReAct loop (old rows only).
+  | "think"
   | "approval_request"
   | "approval_response"
-  | "error"
-  | "summary";
+  | "error";
 
 export type AgentStepStatus =
   | "pending"
@@ -43,11 +45,52 @@ export interface UsageInfo {
   completion_tokens: number;
 }
 
+/** Pipeline phase (docs/STEP5-SPEC.md): plan -> execute -> synthesis -> done. */
+export type AgentRunPhase = "plan" | "execute" | "synthesis" | "done";
+
+export type PlanItemStatus = "pending" | "running" | "waiting_approval" | "done" | "failed" | "skipped";
+
+export interface AgentPlanItem {
+  id: string;
+  index: number;
+  title: string;
+  tool_name: string;
+  tool_params: Record<string, unknown>;
+  transform_name: string | null;
+  entity_id: string | null;
+  entity_value: string | null;
+  status: PlanItemStatus;
+  /** The `tool_call` step executing this item (used to approve / reject it). */
+  step_id: string | null;
+  summary: string | null;
+  error: string | null;
+  discovery_count: number;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+/** An entity or edge created by the run. */
+export interface AgentDiscovery {
+  kind: "entity" | "edge";
+  id: string;
+  plan_item_id: string | null;
+  plan_item_index: number | null;
+  entity_type: string | null;
+  value: string | null;
+  confidence: string | null;
+  source_id: string | null;
+  target_id: string | null;
+  label: string | null;
+  produced_by: string | null;
+  created_at: string | null;
+}
+
 export interface AgentRun {
   id: string;
   project_id: string;
   user_id: string;
   status: AgentRunStatus;
+  phase: AgentRunPhase;
   scope: ScopeConfig;
   prompt: string;
   provider: string;
@@ -57,6 +100,8 @@ export interface AgentRun {
   usage: UsageInfo;
   summary: string | null;
   error: string | null;
+  plan: AgentPlanItem[];
+  discoveries: AgentDiscovery[];
   created_at: string;
   updated_at: string;
   completed_at: string | null;
@@ -82,9 +127,11 @@ export interface AgentStep {
 
 export type AgentEventMessageType =
   | "agent_run_started"
-  | "agent_thinking"
-  | "agent_tool_called"
-  | "agent_tool_result"
+  | "agent_plan_ready"
+  | "agent_item_started"
+  | "agent_item_completed"
+  | "agent_item_failed"
+  | "agent_budget_exceeded"
   | "agent_approval_requested"
   | "agent_approval_resolved"
   | "agent_run_completed"
@@ -105,6 +152,8 @@ export interface StartAgentRunRequest {
   prompt: string;
   scope: ScopeConfig;
   budget?: BudgetConfig;
+  /** Run every plan item without approval prompts. */
+  auto_approve?: boolean;
 }
 
 export interface AgentSettings {

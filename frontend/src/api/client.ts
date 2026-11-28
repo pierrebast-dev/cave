@@ -439,11 +439,12 @@ export const api = {
         method: "POST",
         body: JSON.stringify(data),
       }),
-    listRuns: (projectId: string, statuses?: string[]) => {
+    listRuns: (projectId: string, statuses?: string[], limit?: number) => {
       const params = new URLSearchParams();
       if (statuses && statuses.length > 0) {
         params.set("statuses", statuses.join(","));
       }
+      if (limit) params.set("limit", String(limit));
       const qs = params.toString();
       return request<AgentRun[]>(`/projects/${projectId}/agent/runs${qs ? `?${qs}` : ""}`);
     },
@@ -455,10 +456,10 @@ export const api = {
       request<AgentRun>(`/projects/${projectId}/agent/runs/${runId}/cancel`, { method: "POST" }),
     retry: (projectId: string, runId: string) =>
       request<AgentRun>(`/projects/${projectId}/agent/runs/${runId}/retry`, { method: "POST" }),
-    approveStep: (projectId: string, runId: string, stepId: string, note?: string) =>
+    approveStep: (projectId: string, runId: string, stepId: string, note?: string, approveAll = false) =>
       request<AgentStep>(`/projects/${projectId}/agent/runs/${runId}/steps/${stepId}/approve`, {
         method: "POST",
-        body: JSON.stringify({ note }),
+        body: JSON.stringify({ note, approve_all: approveAll }),
       }),
     rejectStep: (projectId: string, runId: string, stepId: string, note?: string) =>
       request<AgentStep>(`/projects/${projectId}/agent/runs/${runId}/steps/${stepId}/reject`, {

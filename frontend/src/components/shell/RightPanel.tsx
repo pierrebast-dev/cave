@@ -28,7 +28,7 @@ function PanelHeader({ title, icon, onClose }: { title: string; icon?: React.Rea
 
 /**
  * Right column: entity inspector (with transforms + analysis tabs) OR the agent
- * panel. The agent panel is restyled as a step list in step 5.
+ * panel (plan → running → done step list, docs/STEP5-SPEC.md §4).
  */
 export function RightPanel() {
   const rightMode = useUIStore((s) => s.rightMode);

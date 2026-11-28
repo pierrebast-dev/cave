@@ -17,7 +17,6 @@ from ogi.models import EntityType
 from ogi.store.audit_log_store import AuditLogStore
 from ogi.store.edge_store import EdgeStore
 from ogi.store.entity_store import EntityStore
-from ogi.store.transform_run_store import TransformRunStore
 
 
 def _parse_entity_type(value: str | None) -> EntityType | None:
@@ -162,6 +161,7 @@ def build_default_tool_registry(
         transforms = transform_engine.list_for_entity(entity)
         return ToolResult(
             data={
+                "entity": {"id": str(entity.id), "type": entity.type.value, "value": entity.value},
                 "transforms": [
                     {
                         "name": item.name,
@@ -202,6 +202,8 @@ def build_default_tool_registry(
             session=ctx.session,
         )
         run, result = await transform_execution_service.execute_direct(prepared=prepared, session=ctx.session)
+        entity_count = len(result.get("entities", []))
+        edge_count = len(result.get("edges", []))
         return ToolResult(
             data={
                 "transform_run": {
@@ -213,8 +215,9 @@ def build_default_tool_registry(
                 "result": result,
             },
             summary=(
-                f"Ran transform {transform_name} on entity {entity_id} and produced "
-                f"{len(result.get('entities', []))} entities and {len(result.get('edges', []))} edges."
+                f"{transform_name} on {entity.value} returned "
+                f"{entity_count} {'entity' if entity_count == 1 else 'entities'} and "
+                f"{edge_count} {'relationship' if edge_count == 1 else 'relationships'}."
             ),
         )
 
@@ -350,33 +353,6 @@ def build_default_tool_registry(
             ),
         )
 
-    async def get_transform_result(params: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        run_id = UUID(str(params["run_id"]))
-        store = TransformRunStore(ctx.session)
-        run = await store.get(run_id)
-        if run is None or run.project_id != ctx.project_id:
-            raise HTTPException(status_code=404, detail="Transform run not found")
-        return ToolResult(
-            data={
-                "transform_run": {
-                    "id": str(run.id),
-                    "status": run.status.value,
-                    "transform_name": run.transform_name,
-                    "input_entity_id": str(run.input_entity_id),
-                    "result": run.result,
-                    "error": run.error,
-                }
-            },
-            summary=f"Loaded transform run {run.id} with status {run.status.value}.",
-        )
-
-    async def finish_investigation(params: dict[str, Any], _ctx: ToolContext) -> ToolResult:
-        summary = str(params.get("summary", "")).strip()
-        return ToolResult(
-            data={"summary": summary},
-            summary=summary or "Finished the investigation.",
-        )
-
     registry.register(
         ToolDefinition(
             name="list_entities",
@@ -492,35 +468,5 @@ def build_default_tool_registry(
             requires_approval=True,
         ),
         create_entity,
-    )
-    registry.register(
-        ToolDefinition(
-            name="get_transform_result",
-            description="Load the persisted result for a previous transform run.",
-            parameters={
-                "type": "object",
-                "properties": {"run_id": {"type": "string"}},
-                "required": ["run_id"],
-                "additionalProperties": False,
-            },
-            risk_level="low",
-            requires_approval=False,
-        ),
-        get_transform_result,
-    )
-    registry.register(
-        ToolDefinition(
-            name="finish_investigation",
-            description="Finish the investigation and return a final summary.",
-            parameters={
-                "type": "object",
-                "properties": {"summary": {"type": "string"}},
-                "required": ["summary"],
-                "additionalProperties": False,
-            },
-            risk_level="low",
-            requires_approval=False,
-        ),
-        finish_investigation,
     )
     return registry

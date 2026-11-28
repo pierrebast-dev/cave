@@ -1,39 +1,70 @@
+"""AI Investigator: one explicit pipeline, plan -> execute -> synthesis (docs/STEP5-SPEC.md).
+
+Work is persisted as ``agent_steps`` rows that an in-process worker claims one at
+a time (``run_once``), so a crash or restart resumes where it stopped:
+
+1. ``plan`` step     -> one LLM call returns an ordered plan; items are validated
+                         (tool, entity in scope, transform runnable on it) and stored
+                         on ``agent_runs.plan``. Invalid items are kept as ``skipped``.
+2. ``tool_call`` step -> one per plan item, in order. Tools flagged
+                         ``requires_approval`` pause the run until the analyst approves
+                         (or rejects: the item is skipped and the run goes on). Entities
+                         and edges the item created are appended to ``agent_runs.discoveries``.
+                         A failing item is marked ``failed``; the run continues.
+3. ``summary`` step  -> one LLM call writes the synthesis; the run completes.
+
+Budgets (max_steps / max_transforms / max_runtime_sec) never kill a run mid-way:
+remaining items are skipped and the run goes straight to synthesis.
+"""
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Awaitable, Callable
-from uuid import UUID
+from typing import Any, Awaitable, Callable
+from uuid import UUID, uuid4
 
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlmodel import select
 
 from ogi.agent.context import AgentContextBuilder
-from ogi.agent.llm_provider import LLMProvider
+from ogi.agent.llm_provider import LLMProvider, LlmPlanItem, TokenUsage
 from ogi.agent.models import (
+    PLAN_ITEM_TOOLS,
     AgentEventMessage,
     AgentRun,
+    AgentRunPhase,
     AgentRunStatus,
     AgentStep,
     AgentStepStatus,
     AgentStepType,
+    PlanItemStatus,
     ScopeConfig,
 )
 from ogi.agent.project_memory_store import AgentProjectMemoryStore
 from ogi.agent.store import AgentRunStore, AgentStepStore
 from ogi.agent.tools import ToolContext, ToolRegistry
 from ogi.config import settings
+from ogi.models.edge import Edge
+from ogi.models.entity import Entity
+from ogi.store.edge_store import EdgeStore
+from ogi.store.entity_store import EntityStore
 
 logger = logging.getLogger("ogi.agent")
+
+TERMINAL_ITEM_STATUSES = {PlanItemStatus.DONE.value, PlanItemStatus.FAILED.value, PlanItemStatus.SKIPPED.value}
 
 
 def _as_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def _enum_value(value: object) -> str:
@@ -67,7 +98,7 @@ def build_agent_event(
         step_id=None if step is None else step.id,
         status=_enum_value(run.status if step is None else step.status),
         summary=summary,
-        timestamp=datetime.now(timezone.utc),
+        timestamp=_now(),
     )
 
 
@@ -75,14 +106,92 @@ class BudgetExceededError(RuntimeError):
     pass
 
 
-class AgentLoopDetectedError(RuntimeError):
-    pass
+# --------------------------------------------------------------------------- plan helpers
+# The plan is a JSON list on the run row. Always re-assign a new list so SQLAlchemy
+# notices the change (plain JSON columns are not mutation-tracked).
 
 
-@dataclass(frozen=True)
-class ActionPolicyDecision:
-    mode: str
-    message: str | None = None
+def plan_item(run: AgentRun, item_id: str | None) -> dict[str, Any] | None:
+    if not item_id:
+        return None
+    return next((item for item in run.plan or [] if item.get("id") == item_id), None)
+
+
+def update_plan_item(run: AgentRun, item_id: str | None, **fields: Any) -> None:
+    if not item_id:
+        return
+    updated = []
+    for item in run.plan or []:
+        if item.get("id") == item_id:
+            item = {**item, **{k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in fields.items()}}
+        updated.append(item)
+    run.plan = updated
+    run.updated_at = _now()
+
+
+def skip_open_plan_items(run: AgentRun, reason: str) -> None:
+    """Mark every not-yet-finished item as skipped (budget, cancel, failure)."""
+    now = _now().isoformat()
+    run.plan = [
+        item
+        if item.get("status") in TERMINAL_ITEM_STATUSES
+        else {**item, "status": PlanItemStatus.SKIPPED.value, "error": reason, "completed_at": now}
+        for item in run.plan or []
+    ]
+    run.updated_at = _now()
+
+
+def record_approval_wait(run: AgentRun, approval_payload: dict[str, Any]) -> None:
+    """Add the time a step waited for the analyst to ``usage.paused_sec`` (excluded from the runtime budget)."""
+    since = approval_payload.get("waiting_since")
+    if not since:
+        return
+    try:
+        waited = (_now() - _as_utc(datetime.fromisoformat(str(since)))).total_seconds()
+    except ValueError:
+        return
+    usage = dict(run.usage or {})
+    usage["paused_sec"] = round(float(usage.get("paused_sec", 0)) + max(waited, 0.0), 1)
+    run.usage = usage
+
+
+async def schedule_next_step(session: AsyncSession, run: AgentRun) -> AgentStep:
+    """Queue the step for the next pending plan item, or the synthesis step when none is left.
+
+    Commits the run (with any pending plan changes) and the new step.
+    """
+    step_store = AgentStepStore(session)
+    next_item = next(
+        (item for item in run.plan or [] if item.get("status") == PlanItemStatus.PENDING.value),
+        None,
+    )
+    if next_item is None:
+        run.phase = AgentRunPhase.SYNTHESIS
+        step = AgentStep(
+            run_id=run.id,
+            step_number=await step_store.next_step_number(run.id),
+            type=AgentStepType.SUMMARY,
+            status=AgentStepStatus.PENDING,
+        )
+    else:
+        run.phase = AgentRunPhase.EXECUTE
+        step = AgentStep(
+            run_id=run.id,
+            step_number=await step_store.next_step_number(run.id),
+            type=AgentStepType.TOOL_CALL,
+            tool_name=next_item["tool_name"],
+            tool_input=dict(next_item.get("tool_params") or {}),
+            status=AgentStepStatus.PENDING,
+            approval_payload={"plan_item_id": next_item["id"], "title": next_item.get("title")},
+        )
+        update_plan_item(run, next_item["id"], step_id=str(step.id))
+    run.updated_at = _now()
+    session.add(run)
+    session.add(step)
+    await session.commit()
+    await session.refresh(run)
+    await session.refresh(step)
+    return step
 
 
 @dataclass
@@ -92,14 +201,6 @@ class OrchestratorIterationResult:
 
 
 class AgentOrchestrator:
-    READ_ONLY_TOOLS = {"list_entities", "get_entity", "list_transforms", "search_graph"}
-    DUPLICATE_READ_REPLAN_LIMIT = 3
-    TOOL_VALIDATION_REPLAN_LIMIT = 3
-    KNOWN_GRAPH_ITEM_LIMIT = 500
-    TRANSFORM_MEMORY_LIMIT = 24
-    EXHAUSTED_FAMILY_RECENT_LOW_YIELD_THRESHOLD = 2
-    EXHAUSTED_FAMILY_MIN_RUNS = 3
-
     def __init__(
         self,
         *,
@@ -119,354 +220,16 @@ class AgentOrchestrator:
         self._event_publisher = event_publisher
         self._claim_timeout_seconds = claim_timeout_seconds or settings.agent_claim_timeout_sec
 
-    @staticmethod
-    def _normalize_tool_input(params: dict | None) -> str:
-        normalized = params or {}
-        return json.dumps(normalized, sort_keys=True, separators=(",", ":"), default=str)
-
-    @classmethod
-    def _tool_signature(cls, tool_name: str | None, params: dict | None) -> str:
-        return f"{tool_name or ''}:{cls._normalize_tool_input(params)}"
-
-    @classmethod
-    def _transform_signature(cls, params: dict | None) -> str:
-        params = params or {}
-        normalized = {
-            "entity_id": str(params.get("entity_id") or ""),
-            "entity_value": str(params.get("entity_value") or ""),
-            "transform_name": str(params.get("transform_name") or ""),
-            "config": params.get("config") or {},
-        }
-        return cls._normalize_tool_input(normalized)
-
-    def _check_action_policy(
-        self,
-        *,
-        run: AgentRun,
-        prior_steps: list[AgentStep],
-        tool_name: str,
-        tool_params: dict | None,
-    ) -> ActionPolicyDecision:
-        if tool_name == "finish_investigation":
-            return ActionPolicyDecision(mode="allow")
-
-        tool_signature = self._tool_signature(tool_name, tool_params)
-        completed_matching = [
-            step
-            for step in prior_steps
-            if step.type == AgentStepType.TOOL_CALL
-            and step.status == AgentStepStatus.COMPLETED
-            and self._tool_signature(step.tool_name, step.tool_input) == tool_signature
-        ]
-        if completed_matching and tool_name == "run_transform":
-            params = tool_params or {}
-            transform_name = params.get("transform_name") or "unknown"
-            target = params.get("entity_id") or params.get("entity_value") or "unknown"
-            return ActionPolicyDecision(
-                mode="fail",
-                message=(
-                    f"AI Investigator loop detected: transform '{transform_name}' already ran on '{target}' in this run"
-                ),
-            )
-
-        if tool_name == "run_transform":
-            params = tool_params or {}
-            transform_name = str(params.get("transform_name") or "").strip()
-            exhausted_families = {
-                str(item).strip()
-                for item in (run.config or {}).get("exhausted_transform_families", [])
-                if str(item).strip()
-            }
-            if transform_name and transform_name in exhausted_families:
-                return ActionPolicyDecision(
-                    mode="replan",
-                    message=(
-                        f"Policy feedback: transform family '{transform_name}' has been low-yield in recent runs. "
-                        "Choose a different transform family, deepen an existing pivot, or finish the investigation."
-                    ),
-                )
-
-        if completed_matching and tool_name in self.READ_ONLY_TOOLS:
-            return ActionPolicyDecision(
-                mode="replan",
-                message=(
-                    f"Policy feedback: tool '{tool_name}' with these inputs was already executed earlier in this run. "
-                    "Use the existing results, choose a different pivot, or finish the investigation."
-                ),
-            )
-
-        if len(completed_matching) >= 2:
-            if tool_name in self.READ_ONLY_TOOLS:
-                return ActionPolicyDecision(
-                    mode="replan",
-                    message=(
-                        f"Policy feedback: tool '{tool_name}' with these inputs was already executed multiple times. "
-                        "Choose a different entity, a different transform, or finish the investigation."
-                    ),
-                )
-            return ActionPolicyDecision(
-                mode="fail",
-                message=(
-                    f"AI Investigator loop detected: tool '{tool_name}' with the same inputs has already been executed multiple times"
-                ),
-            )
-
-        recent_tool_calls = [
-            step for step in prior_steps if step.type == AgentStepType.TOOL_CALL and step.status == AgentStepStatus.COMPLETED
-        ][-6:]
-        recent_signatures = [self._tool_signature(step.tool_name, step.tool_input) for step in recent_tool_calls]
-        if recent_signatures.count(tool_signature) >= 2:
-            if tool_name in self.READ_ONLY_TOOLS:
-                return ActionPolicyDecision(
-                    mode="replan",
-                    message=(
-                        f"Policy feedback: repeated recent action '{tool_name}' with the same inputs was already attempted. "
-                        "Use the existing results, pick a new pivot, or finish."
-                    ),
-                )
-            return ActionPolicyDecision(
-                mode="fail",
-                message=f"AI Investigator loop detected: repeated recent action '{tool_name}' with the same inputs",
-            )
-
-        return ActionPolicyDecision(mode="allow")
-
-    @staticmethod
-    def _append_policy_feedback(run: AgentRun, message: str) -> None:
-        config = dict(run.config or {})
-        feedback = list(config.get("policy_feedback") or [])
-        feedback.append(message)
-        config["policy_feedback"] = feedback[-3:]
-        run.config = config
-
-    @staticmethod
-    def _clear_policy_feedback(run: AgentRun) -> None:
-        config = dict(run.config or {})
-        if "policy_feedback" in config:
-            config.pop("policy_feedback", None)
-            run.config = config
-
-    def _register_duplicate_read_replan(self, run: AgentRun, message: str) -> None:
-        usage = dict(run.usage or {})
-        count = int(usage.get("duplicate_read_replans", 0)) + 1
-        usage["duplicate_read_replans"] = count
-        run.usage = usage
-        self._append_policy_feedback(run, message)
-        if count >= self.DUPLICATE_READ_REPLAN_LIMIT:
-            raise AgentLoopDetectedError(
-                "AI Investigator loop detected: repeated duplicate read-only actions after policy feedback"
-            )
-
-    def _register_tool_validation_replan(self, run: AgentRun, message: str) -> None:
-        usage = dict(run.usage or {})
-        count = int(usage.get("tool_validation_replans", 0)) + 1
-        usage["tool_validation_replans"] = count
-        run.usage = usage
-        self._append_policy_feedback(run, message)
-        if count >= self.TOOL_VALIDATION_REPLAN_LIMIT:
-            raise AgentLoopDetectedError(
-                "AI Investigator loop detected: repeated invalid tool or transform selections after policy feedback"
-            )
-
-    @staticmethod
-    def _edge_signature(edge: dict[str, object]) -> str:
-        return "|".join(
-            [
-                str(edge.get("source_id") or ""),
-                str(edge.get("target_id") or ""),
-                str(edge.get("label") or ""),
-                str(edge.get("source_transform") or ""),
-            ]
-        )
-
-    def _record_transform_outcome(self, run: AgentRun, step: AgentStep, result: object) -> None:
-        if step.tool_name != "run_transform":
-            return
-        if not isinstance(result, dict):
-            return
-
-        result_payload = result.get("result")
-        if not isinstance(result_payload, dict):
-            return
-
-        config = dict(run.config or {})
-        known_entity_ids = {
-            str(item)
-            for item in config.get("known_entity_ids", [])
-            if str(item).strip()
-        }
-        known_edge_signatures = {
-            str(item)
-            for item in config.get("known_edge_signatures", [])
-            if str(item).strip()
-        }
-
-        entities = result_payload.get("entities")
-        edges = result_payload.get("edges")
-        entity_items = entities if isinstance(entities, list) else []
-        edge_items = edges if isinstance(edges, list) else []
-
-        new_entity_ids: set[str] = set()
-        new_entity_types: set[str] = set()
-        for item in entity_items:
-            if not isinstance(item, dict):
-                continue
-            entity_id = str(item.get("id") or "").strip()
-            if not entity_id:
-                continue
-            if entity_id not in known_entity_ids:
-                new_entity_ids.add(entity_id)
-                entity_type = str(item.get("type") or "").strip()
-                if entity_type:
-                    new_entity_types.add(entity_type)
-            known_entity_ids.add(entity_id)
-
-        new_edge_signatures: set[str] = set()
-        for item in edge_items:
-            if not isinstance(item, dict):
-                continue
-            signature = self._edge_signature(item)
-            if not signature.strip():
-                continue
-            if signature not in known_edge_signatures:
-                new_edge_signatures.add(signature)
-            known_edge_signatures.add(signature)
-
-        params = step.tool_input or {}
-        transform_name = str(params.get("transform_name") or "").strip() or "unknown"
-        target = str(params.get("entity_id") or params.get("entity_value") or "").strip() or "unknown"
-        low_yield = (
-            len(new_entity_ids) == 0 and len(new_edge_signatures) == 0
-        ) or (
-            len(new_entity_ids) <= 1 and len(new_edge_signatures) <= 1 and len(new_entity_types) <= 1
-        )
-
-        memory = list(config.get("transform_memory") or [])
-        memory.append(
-            {
-                "transform_name": transform_name,
-                "target": target,
-                "new_entity_count": len(new_entity_ids),
-                "new_edge_count": len(new_edge_signatures),
-                "new_entity_types": sorted(new_entity_types),
-                "low_yield": low_yield,
-            }
-        )
-        memory = memory[-self.TRANSFORM_MEMORY_LIMIT :]
-
-        family_history = [
-            item for item in memory
-            if isinstance(item, dict) and str(item.get("transform_name") or "").strip() == transform_name
-        ]
-        recent_family_history = family_history[-3:]
-        family_stats = dict(config.get("transform_family_stats") or {})
-        family_stats[transform_name] = {
-            "runs": len(family_history),
-            "recent_low_yield_runs": sum(1 for item in recent_family_history if bool(item.get("low_yield"))),
-            "recent_targets": [
-                str(item.get("target") or "")
-                for item in family_history[-5:]
-                if str(item.get("target") or "").strip()
-            ],
-        }
-
-        exhausted_families = [
-            str(item).strip()
-            for item in config.get("exhausted_transform_families", [])
-            if str(item).strip()
-        ]
-        stats = family_stats[transform_name]
-        if (
-            stats["runs"] >= self.EXHAUSTED_FAMILY_MIN_RUNS
-            and stats["recent_low_yield_runs"] >= self.EXHAUSTED_FAMILY_RECENT_LOW_YIELD_THRESHOLD
-            and transform_name not in exhausted_families
-        ):
-            exhausted_families.append(transform_name)
-
-        config["known_entity_ids"] = list(sorted(known_entity_ids))[-self.KNOWN_GRAPH_ITEM_LIMIT :]
-        config["known_edge_signatures"] = list(sorted(known_edge_signatures))[-self.KNOWN_GRAPH_ITEM_LIMIT :]
-        config["transform_memory"] = memory
-        config["transform_family_stats"] = family_stats
-        config["exhausted_transform_families"] = exhausted_families[-10:]
-        run.config = config
-        run.updated_at = datetime.now(timezone.utc)
-
-    @staticmethod
-    def _reset_duplicate_read_replans(run: AgentRun) -> None:
-        usage = dict(run.usage or {})
-        if usage.get("duplicate_read_replans"):
-            usage["duplicate_read_replans"] = 0
-            run.usage = usage
-
-    @staticmethod
-    def _reset_tool_validation_replans(run: AgentRun) -> None:
-        usage = dict(run.usage or {})
-        if usage.get("tool_validation_replans"):
-            usage["tool_validation_replans"] = 0
-            run.usage = usage
-
-    async def _replan_after_tool_validation_error(
-        self,
-        session: AsyncSession,
-        run: AgentRun,
-        step: AgentStep,
-        message: str,
-    ) -> None:
-        now = datetime.now(timezone.utc)
-        step_store = AgentStepStore(session)
-
-        self._register_tool_validation_replan(run, message)
-        step.status = AgentStepStatus.COMPLETED
-        step.completed_at = now
-        step.llm_output = f"{step.llm_output or ''}\n\n{message}".strip()
-        run.updated_at = now
-        session.add(step)
-        session.add(run)
-        await session.commit()
-        await session.refresh(step)
-        await session.refresh(run)
-
-        result_step = AgentStep(
-            run_id=run.id,
-            step_number=await step_store.next_step_number(run.id),
-            type=AgentStepType.TOOL_RESULT,
-            tool_name=step.tool_name,
-            tool_input=step.tool_input,
-            tool_output={"success": False, "summary": message, "data": {"error": message}},
-            status=AgentStepStatus.COMPLETED,
-            completed_at=datetime.now(timezone.utc),
-        )
-        await step_store.create(result_step)
-        await self._sync_project_memory(session, run)
-        publish_agent_event(
-            publisher=self._event_publisher,
-            message=build_agent_event(event_type="agent_tool_result", run=run, step=result_step, summary=message),
-        )
-
-        next_think = AgentStep(
-            run_id=run.id,
-            step_number=await step_store.next_step_number(run.id),
-            type=AgentStepType.THINK,
-            status=AgentStepStatus.PENDING,
-        )
-        await step_store.create(next_think)
-
-    async def _sync_project_memory(self, session: AsyncSession, run: AgentRun) -> None:
-        steps = await AgentStepStore(session).list_for_run(run.id)
-        await AgentProjectMemoryStore(session).update_from_run(run, steps)
-
+    # ------------------------------------------------------------------ worker loop
     async def recover_stale_state(self) -> tuple[int, int]:
         async with self._session_factory() as session:
-            step_store = AgentStepStore(session)
-            run_store = AgentRunStore(session)
-            recovered_steps = await step_store.recover_stale_claims(self._claim_timeout_seconds)
-            recovered_runs = await run_store.recover_stale_runs(self._claim_timeout_seconds)
+            recovered_steps = await AgentStepStore(session).recover_stale_claims(self._claim_timeout_seconds)
+            recovered_runs = await AgentRunStore(session).recover_stale_runs(self._claim_timeout_seconds)
             return recovered_steps, recovered_runs
 
     async def run_once(self) -> OrchestratorIterationResult:
         async with self._session_factory() as session:
-            step_store = AgentStepStore(session)
-            claimed = await step_store.claim_next_runnable_step(
+            claimed = await AgentStepStore(session).claim_next_runnable_step(
                 self._worker_id,
                 stale_after_seconds=self._claim_timeout_seconds,
             )
@@ -477,36 +240,344 @@ class AgentOrchestrator:
         await self.process_step(step_id)
         return OrchestratorIterationResult(claimed_step_id=step_id, processed=True)
 
+    async def run_until_idle(self, max_iterations: int = 100) -> int:
+        """Process steps until nothing is claimable (tests / scripts). Returns steps processed."""
+        processed = 0
+        for _ in range(max_iterations):
+            result = await self.run_once()
+            if not result.processed:
+                break
+            processed += 1
+        return processed
+
     async def process_step(self, step_id: UUID) -> None:
         async with self._session_factory() as session:
-            run_store = AgentRunStore(session)
-            step_store = AgentStepStore(session)
-
-            step = await step_store.get(step_id)
+            step = await AgentStepStore(session).get(step_id)
             if step is None:
                 return
-            run = await run_store.get(step.run_id)
+            run = await AgentRunStore(session).get(step.run_id)
             if run is None:
                 return
-
             if step.worker_id != self._worker_id or step.status != AgentStepStatus.RUNNING:
                 return
 
             try:
-                self._enforce_budgets(run, step)
                 if run.status == AgentRunStatus.PENDING:
                     run.status = AgentRunStatus.RUNNING
-                    run.updated_at = datetime.now(timezone.utc)
+                    run.updated_at = _now()
                     session.add(run)
                     await session.commit()
                     await session.refresh(run)
 
-                await self._execute_claimed_step(session, run, step)
-            except (BudgetExceededError, AgentLoopDetectedError) as exc:
-                await self._fail_run(session, run, step, str(exc))
+                if step.type == AgentStepType.PLAN:
+                    await self._execute_plan_step(session, run, step)
+                elif step.type == AgentStepType.TOOL_CALL:
+                    await self._execute_item_step(session, run, step)
+                elif step.type == AgentStepType.SUMMARY:
+                    await self._execute_synthesis_step(session, run, step)
+                else:
+                    # Legacy ReAct step types (think, approval_request, ...) from old rows.
+                    raise RuntimeError(f"Unsupported agent step type '{_enum_value(step.type)}'")
             except Exception as exc:
-                logger.exception("Agent step %s failed", step.id)
-                await self._fail_run(session, run, step, str(exc))
+                logger.exception("Agent step %s failed", step_id)
+                await self._safe_rollback(session, run, step)
+                await self._fail_run(session, run, step, str(exc) or exc.__class__.__name__)
+
+    # ------------------------------------------------------------------ phase 1: plan
+    async def _execute_plan_step(self, session: AsyncSession, run: AgentRun, step: AgentStep) -> None:
+        run.phase = AgentRunPhase.PLAN
+        max_items = self._max_plan_items(run)
+        messages = await self._context_builder.build_plan_messages(run=run, session=session, max_items=max_items)
+        provider = await self._llm_provider_factory(session, run)
+        llm_plan = await provider.plan(messages=messages)
+        self._record_llm_usage(run, llm_plan.token_usage)
+
+        plan: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for raw in llm_plan.items:
+            item = await self._validate_plan_item(session, run, raw, index=len(plan), seen=seen)
+            if item["status"] == PlanItemStatus.PENDING.value:
+                pending_count = sum(1 for p in plan if p["status"] == PlanItemStatus.PENDING.value)
+                if pending_count >= max_items:
+                    break
+            plan.append(item)
+
+        run.plan = plan
+        step.status = AgentStepStatus.COMPLETED
+        step.completed_at = _now()
+        step.llm_output = llm_plan.reasoning or None
+        step.tool_output = {"items": len(plan)}
+        step.token_usage = llm_plan.token_usage.model_dump(mode="json")
+        self._increment_steps(run)
+        session.add(step)
+        await schedule_next_step(session, run)
+        self._publish("agent_plan_ready", run, step, summary=f"Plan with {len(plan)} items")
+
+    def _max_plan_items(self, run: AgentRun) -> int:
+        limit = settings.agent_max_plan_items
+        max_transforms = (run.budget or {}).get("max_transforms")
+        if max_transforms:
+            limit = min(limit, int(max_transforms))
+        return max(1, limit)
+
+    async def _validate_plan_item(
+        self,
+        session: AsyncSession,
+        run: AgentRun,
+        raw: LlmPlanItem,
+        *,
+        index: int,
+        seen: set[str],
+    ) -> dict[str, Any]:
+        """Turn an LLM plan item into a stored item; invalid ones are kept as ``skipped``."""
+        params: dict[str, Any] = {str(k): v for k, v in (raw.params or {}).items()}
+        tool_name = (raw.tool_name or "run_transform").strip()
+        item: dict[str, Any] = {
+            "id": str(uuid4()),
+            "index": index,
+            "title": raw.title.strip() or tool_name,
+            "tool_name": tool_name,
+            "tool_params": {},
+            "transform_name": (raw.transform_name or params.get("transform_name") or None),
+            "entity_id": raw.entity_id or params.get("entity_id") or None,
+            "entity_value": raw.entity_value or params.get("entity_value") or None,
+            "status": PlanItemStatus.PENDING.value,
+            "step_id": None,
+            "summary": None,
+            "error": None,
+            "discovery_count": 0,
+            "started_at": None,
+            "completed_at": None,
+        }
+
+        def skip(reason: str) -> dict[str, Any]:
+            return {**item, "status": PlanItemStatus.SKIPPED.value, "error": f"Invalid plan item: {reason}"}
+
+        if tool_name not in PLAN_ITEM_TOOLS:
+            return skip(f"tool '{tool_name}' is not allowed in a plan")
+        tool = self._tool_registry.get_tool(tool_name)
+        if tool is None:
+            return skip(f"tool '{tool_name}' is not registered")
+
+        if tool_name == "run_transform":
+            if not item["transform_name"]:
+                return skip("transform_name is missing")
+            if not (item["entity_id"] or item["entity_value"]):
+                return skip("entity_id or entity_value is missing")
+            ctx = self._tool_context(session, run)
+            target = {"entity_id": item["entity_id"]} if item["entity_id"] else {"entity_value": item["entity_value"]}
+            try:
+                listed = await self._tool_registry.execute("list_transforms", target, ctx)
+            except HTTPException as exc:
+                return skip(str(exc.detail))
+            entity = (listed.data or {}).get("entity") or {}
+            names = [t["name"] for t in (listed.data or {}).get("transforms", [])]
+            if item["transform_name"] not in names:
+                return skip(f"transform '{item['transform_name']}' cannot run on this entity")
+            item["entity_id"] = entity.get("id") or item["entity_id"]
+            item["entity_value"] = entity.get("value") or item["entity_value"]
+            item["tool_params"] = {
+                "entity_id": item["entity_id"],
+                "transform_name": item["transform_name"],
+                **({"config": params["config"]} if isinstance(params.get("config"), dict) else {}),
+            }
+            signature = f"run_transform:{item['entity_id']}:{item['transform_name']}"
+        else:  # create_entity
+            entity_type = str(params.get("type") or "").strip()
+            value = str(params.get("value") or item["entity_value"] or "").strip()
+            if not entity_type or not value:
+                return skip("create_entity needs params.type and params.value")
+            item["entity_value"] = value
+            item["tool_params"] = {**params, "type": entity_type, "value": value}
+            signature = f"create_entity:{entity_type}:{value.lower()}"
+
+        if signature in seen:
+            return skip("duplicate of an earlier item")
+        seen.add(signature)
+        return item
+
+    # ------------------------------------------------------------------ phase 2: execute
+    async def _execute_item_step(self, session: AsyncSession, run: AgentRun, step: AgentStep) -> None:
+        payload = dict(step.approval_payload or {})
+        item_id = payload.get("plan_item_id")
+        item = plan_item(run, item_id)
+        tool = self._tool_registry.get_tool(step.tool_name or "")
+        if tool is None:
+            raise RuntimeError(f"Unknown tool '{step.tool_name}'")
+
+        try:
+            self._enforce_budgets(run, step)
+        except BudgetExceededError as exc:
+            step.status = AgentStepStatus.COMPLETED
+            step.completed_at = _now()
+            step.llm_output = str(exc)
+            skip_open_plan_items(run, str(exc))
+            session.add(step)
+            await schedule_next_step(session, run)
+            self._publish("agent_budget_exceeded", run, step, summary=str(exc))
+            return
+
+        needs_approval = tool.definition.requires_approval and not (run.config or {}).get("auto_approve")
+        if needs_approval and payload.get("decision") != "approved":
+            step.status = AgentStepStatus.WAITING_APPROVAL
+            step.worker_id = None
+            step.claimed_at = None
+            step.approval_payload = {
+                **payload,
+                "tool_name": step.tool_name,
+                "tool_input": step.tool_input or {},
+                "requires_approval": True,
+                "waiting_since": _now().isoformat(),
+            }
+            update_plan_item(run, item_id, status=PlanItemStatus.WAITING_APPROVAL.value)
+            run.status = AgentRunStatus.PAUSED
+            run.updated_at = _now()
+            session.add(run)
+            session.add(step)
+            await session.commit()
+            self._publish("agent_approval_requested", run, step)
+            return
+
+        started_at = _now()
+        update_plan_item(run, item_id, status=PlanItemStatus.RUNNING.value, started_at=started_at, error=None)
+        session.add(run)
+        await session.commit()
+        await session.refresh(run)
+        # Snapshot of existing ids: whatever is not in it after the tool ran was created by this item.
+        before_ids = await self._graph_ids(session, run.project_id)
+        self._publish("agent_item_started", run, step, summary=(item or {}).get("title"))
+
+        try:
+            result = await self._tool_registry.execute(
+                step.tool_name or "", step.tool_input or {}, self._tool_context(session, run)
+            )
+        except Exception as exc:  # one failed item never stops the run
+            detail = exc.detail if isinstance(exc, HTTPException) else (str(exc) or exc.__class__.__name__)
+            logger.info("Plan item %s failed: %s", item_id, detail)
+            await self._safe_rollback(session, run, step)
+            update_plan_item(run, item_id, status=PlanItemStatus.FAILED.value, error=str(detail), completed_at=_now())
+            step.status = AgentStepStatus.FAILED
+            step.completed_at = _now()
+            step.tool_output = {"success": False, "summary": str(detail), "data": {"error": str(detail)}}
+            self._increment_steps(run, transform=step.tool_name == "run_transform")
+            session.add(step)
+            await schedule_next_step(session, run)
+            self._publish("agent_item_failed", run, step, summary=str(detail))
+            return
+
+        discoveries = await self._collect_discoveries(session, run, step, result.data, item, before_ids)
+        run.discoveries = [*(run.discoveries or []), *discoveries]
+        update_plan_item(
+            run,
+            item_id,
+            status=PlanItemStatus.DONE.value,
+            summary=result.summary,
+            discovery_count=sum(1 for d in discoveries if d["kind"] == "entity"),
+            completed_at=_now(),
+        )
+        step.status = AgentStepStatus.COMPLETED
+        step.completed_at = _now()
+        self._increment_steps(run, transform=step.tool_name == "run_transform")
+        session.add(step)
+        session.add(
+            AgentStep(
+                run_id=run.id,
+                step_number=await AgentStepStore(session).next_step_number(run.id),
+                type=AgentStepType.TOOL_RESULT,
+                tool_name=step.tool_name,
+                tool_input=step.tool_input,
+                tool_output=result.model_dump(mode="json"),
+                approval_payload={"plan_item_id": item_id},
+                status=AgentStepStatus.COMPLETED,
+                completed_at=_now(),
+            )
+        )
+        await schedule_next_step(session, run)
+        self._publish("agent_item_completed", run, step, summary=result.summary)
+
+    @staticmethod
+    async def _graph_ids(session: AsyncSession, project_id: UUID) -> set[str]:
+        """Ids of every entity and edge of the investigation (one cheap id-only query each)."""
+        entity_ids = await session.execute(select(Entity.id).where(Entity.project_id == project_id))
+        edge_ids = await session.execute(select(Edge.id).where(Edge.project_id == project_id))
+        return {str(i) for i in entity_ids.scalars()} | {str(i) for i in edge_ids.scalars()}
+
+    async def _collect_discoveries(
+        self,
+        session: AsyncSession,
+        run: AgentRun,
+        step: AgentStep,
+        data: dict[str, Any],
+        item: dict[str, Any] | None,
+        before_ids: set[str],
+    ) -> list[dict[str, Any]]:
+        """Entities/edges the item *created* (upserts of pre-existing rows are not discoveries)."""
+        known = {d.get("id") for d in run.discoveries or []} | before_ids
+        entity_store = EntityStore(session)
+        edge_store = EdgeStore(session)
+        produced_by = (item or {}).get("transform_name") or step.tool_name
+        base = {
+            "plan_item_id": (item or {}).get("id"),
+            "plan_item_index": (item or {}).get("index"),
+            "produced_by": produced_by,
+        }
+        entity_ids: list[str] = []
+        edge_refs: list[tuple[str, str, str]] = []
+        if step.tool_name == "run_transform":
+            payload = data.get("result") if isinstance(data.get("result"), dict) else {}
+            entity_ids = [str(e.get("id")) for e in payload.get("entities") or [] if isinstance(e, dict) and e.get("id")]
+            edge_refs = [
+                (str(e.get("source_id")), str(e.get("target_id")), str(e.get("label") or ""))
+                for e in payload.get("edges") or []
+                if isinstance(e, dict) and e.get("source_id") and e.get("target_id")
+            ]
+        elif step.tool_name == "create_entity":
+            if isinstance(data.get("entity"), dict):
+                entity_ids = [str(data["entity"]["id"])]
+            if isinstance(data.get("edge"), dict):
+                edge = data["edge"]
+                edge_refs = [(str(edge["source_id"]), str(edge["target_id"]), str(edge.get("label") or ""))]
+
+        found: list[dict[str, Any]] = []
+        for raw_id in dict.fromkeys(entity_ids):
+            if raw_id in known:
+                continue
+            entity = await entity_store.get(UUID(raw_id))
+            if entity is None or entity.project_id != run.project_id:
+                continue
+            known.add(raw_id)
+            found.append(
+                {
+                    **base,
+                    "kind": "entity",
+                    "id": raw_id,
+                    "entity_type": _enum_value(entity.type),
+                    "value": entity.value,
+                    "confidence": _enum_value(entity.confidence) if entity.confidence else None,
+                    "created_at": _as_utc(entity.created_at).isoformat(),
+                }
+            )
+        for source_id, target_id, label in dict.fromkeys(edge_refs):
+            try:
+                edge = await edge_store.find_existing(run.project_id, UUID(source_id), UUID(target_id), label)
+            except ValueError:
+                continue
+            if edge is None or str(edge.id) in known:
+                continue
+            known.add(str(edge.id))
+            found.append(
+                {
+                    **base,
+                    "kind": "edge",
+                    "id": str(edge.id),
+                    "source_id": source_id,
+                    "target_id": target_id,
+                    "label": label,
+                    "confidence": _enum_value(edge.confidence) if edge.confidence else None,
+                    "created_at": _as_utc(edge.created_at).isoformat(),
+                }
+            )
+        return found
 
     def _enforce_budgets(self, run: AgentRun, step: AgentStep) -> None:
         budget = run.budget or {}
@@ -518,7 +589,8 @@ class AgentOrchestrator:
 
         max_runtime_sec = budget.get("max_runtime_sec")
         if max_runtime_sec is not None:
-            elapsed = (datetime.now(timezone.utc) - _as_utc(run.created_at)).total_seconds()
+            # Time spent waiting for the analyst's approval does not count.
+            elapsed = (_now() - _as_utc(run.created_at)).total_seconds() - float(usage.get("paused_sec", 0))
             if elapsed >= int(max_runtime_sec):
                 raise BudgetExceededError("AI Investigator max_runtime_sec budget exceeded")
 
@@ -530,416 +602,104 @@ class AgentOrchestrator:
         ):
             raise BudgetExceededError("AI Investigator max_transforms budget exceeded")
 
-    async def _execute_claimed_step(
-        self,
-        session: AsyncSession,
-        run: AgentRun,
-        step: AgentStep,
-    ) -> None:
-        if step.type == AgentStepType.THINK:
-            await self._execute_think_step(session, run, step)
-            return
-        if step.type == AgentStepType.TOOL_CALL:
-            await self._execute_tool_call_step(session, run, step)
-            return
+    # ------------------------------------------------------------------ phase 3: synthesis
+    async def _execute_synthesis_step(self, session: AsyncSession, run: AgentRun, step: AgentStep) -> None:
+        run.phase = AgentRunPhase.SYNTHESIS
+        provider = await self._llm_provider_factory(session, run)
+        synthesis = await provider.synthesize(messages=self._context_builder.build_synthesis_messages(run=run))
+        self._record_llm_usage(run, synthesis.token_usage)
+        summary = synthesis.summary or self._fallback_summary(run)
 
-        now = datetime.now(timezone.utc)
-        run_store = AgentRunStore(session)
-
-        if step.type == AgentStepType.APPROVAL_REQUEST:
-            decision = (step.approval_payload or {}).get("decision")
-            if decision == "approved":
-                step.status = AgentStepStatus.COMPLETED
-                step.completed_at = now
-                self._increment_usage(run, step)
-                session.add(step)
-                session.add(run)
-                await session.commit()
-                await session.refresh(run)
-                await session.refresh(step)
-                publish_agent_event(
-                    publisher=self._event_publisher,
-                    message=build_agent_event(event_type="agent_approval_resolved", run=run, step=step),
-                )
-                return
-
-            if decision == "rejected":
-                run.status = AgentRunStatus.PAUSED
-                run.updated_at = now
-                session.add(run)
-                await session.commit()
-                await session.refresh(run)
-                publish_agent_event(
-                    publisher=self._event_publisher,
-                    message=build_agent_event(event_type="agent_approval_resolved", run=run, step=step),
-                )
-                return
-
-            if step.status == AgentStepStatus.RUNNING:
-                step.status = AgentStepStatus.WAITING_APPROVAL
-                step.approval_payload = step.approval_payload or {
-                    "tool_name": step.tool_name,
-                    "tool_input": step.tool_input or {},
-                }
-                step.worker_id = None
-                step.claimed_at = None
-                run.status = AgentRunStatus.PAUSED
-                run.updated_at = now
-                session.add(run)
-                session.add(step)
-                await session.commit()
-                await session.refresh(run)
-                await session.refresh(step)
-                publish_agent_event(
-                    publisher=self._event_publisher,
-                    message=build_agent_event(event_type="agent_approval_requested", run=run, step=step),
-                )
-                return
-
-        if step.type == AgentStepType.SUMMARY:
-            step.status = AgentStepStatus.COMPLETED
-            step.completed_at = now
-            run.status = AgentRunStatus.COMPLETED
-            run.summary = step.llm_output or (step.tool_output or {}).get("summary")
-            run.completed_at = now
-            self._increment_usage(run, step)
-            session.add(step)
-            session.add(run)
-            await session.commit()
-            await session.refresh(run)
-            await session.refresh(step)
-            await self._sync_project_memory(session, run)
-            publish_agent_event(
-                publisher=self._event_publisher,
-                message=build_agent_event(
-                    event_type="agent_run_completed",
-                    run=run,
-                    step=step,
-                    summary=run.summary,
-                ),
-            )
-            return
-
-        if step.type == AgentStepType.ERROR:
-            await self._fail_run(
-                session,
-                run,
-                step,
-                step.llm_output or (step.tool_output or {}).get("error") or "Agent step failed",
-            )
-            return
-
+        now = _now()
         step.status = AgentStepStatus.COMPLETED
         step.completed_at = now
-        self._increment_usage(run, step)
+        step.llm_output = summary
+        step.token_usage = synthesis.token_usage.model_dump(mode="json")
+        run.status = AgentRunStatus.COMPLETED
+        run.phase = AgentRunPhase.DONE
+        run.summary = summary
+        run.completed_at = now
+        self._increment_steps(run)
         session.add(step)
         session.add(run)
         await session.commit()
         await session.refresh(run)
         await session.refresh(step)
         await self._sync_project_memory(session, run)
+        self._publish("agent_run_completed", run, step, summary=summary)
 
-        event_type = self._event_type_for_step(run, step)
-        if event_type is not None:
-            publish_agent_event(
-                publisher=self._event_publisher,
-                message=build_agent_event(event_type=event_type, run=run, step=step),
-            )
+    @staticmethod
+    def _fallback_summary(run: AgentRun) -> str:
+        done = sum(1 for i in run.plan or [] if i.get("status") == PlanItemStatus.DONE.value)
+        entities = sum(1 for d in run.discoveries or [] if d.get("kind") == "entity")
+        noun = "entity" if entities == 1 else "entities"
+        return f"{done} of {len(run.plan or [])} plan items completed; {entities} new {noun} discovered."
 
-        await run_store.save(run)
+    # ------------------------------------------------------------------ shared helpers
+    def _tool_context(self, session: AsyncSession, run: AgentRun) -> ToolContext:
+        return ToolContext(
+            project_id=run.project_id,
+            user_id=run.user_id,
+            run_id=run.id,
+            scope=ScopeConfig.model_validate(run.scope or {"mode": "all"}),
+            session=session,
+        )
 
-    async def _fail_run(
-        self,
-        session: AsyncSession,
-        run: AgentRun,
-        step: AgentStep,
-        error_message: str,
-    ) -> None:
-        now = datetime.now(timezone.utc)
+    @staticmethod
+    async def _safe_rollback(session: AsyncSession, run: AgentRun, step: AgentStep) -> None:
+        """Rollback expires loaded rows: reload them so they can be updated again."""
+        try:
+            await session.rollback()
+            await session.refresh(run)
+            await session.refresh(step)
+        except Exception:
+            logger.exception("Agent session recovery failed")
+
+    async def _fail_run(self, session: AsyncSession, run: AgentRun, step: AgentStep, error_message: str) -> None:
+        now = _now()
         step.status = AgentStepStatus.FAILED
         step.completed_at = now
         run.status = AgentRunStatus.FAILED
         run.error = error_message
         run.completed_at = now
+        skip_open_plan_items(run, "Run failed")
+        if not run.summary and run.discoveries:
+            run.summary = self._fallback_summary(run)
         session.add(step)
         session.add(run)
         await session.commit()
         await session.refresh(run)
         await session.refresh(step)
         await self._sync_project_memory(session, run)
-        publish_agent_event(
-            publisher=self._event_publisher,
-            message=build_agent_event(
-                event_type="agent_run_failed",
-                run=run,
-                step=step,
-                summary=error_message,
-            ),
-        )
+        self._publish("agent_run_failed", run, step, summary=error_message)
 
-    def _increment_usage(self, run: AgentRun, step: AgentStep) -> None:
-        usage = dict(run.usage or {})
-        usage["steps_used"] = int(usage.get("steps_used", 0)) + 1
-        if step.type == AgentStepType.TOOL_CALL and step.tool_name == "run_transform":
-            usage["transforms_run"] = int(usage.get("transforms_run", 0)) + 1
-        run.usage = usage
-        run.updated_at = datetime.now(timezone.utc)
+    async def _sync_project_memory(self, session: AsyncSession, run: AgentRun) -> None:
+        steps = await AgentStepStore(session).list_for_run(run.id)
+        await AgentProjectMemoryStore(session).update_from_run(run, steps)
 
     @staticmethod
-    def _event_type_for_step(run: AgentRun, step: AgentStep) -> str | None:
-        if step.type == AgentStepType.THINK:
-            return "agent_thinking"
-        if step.type == AgentStepType.TOOL_CALL:
-            return "agent_tool_called"
-        if step.type == AgentStepType.TOOL_RESULT:
-            return "agent_tool_result"
-        if step.type == AgentStepType.APPROVAL_REQUEST and step.status == AgentStepStatus.COMPLETED:
-            return "agent_approval_resolved"
-        if run.status == AgentRunStatus.CANCELLED:
-            return "agent_run_cancelled"
-        return None
+    def _increment_steps(run: AgentRun, *, transform: bool = False) -> None:
+        usage = dict(run.usage or {})
+        usage["steps_used"] = int(usage.get("steps_used", 0)) + 1
+        if transform:
+            usage["transforms_run"] = int(usage.get("transforms_run", 0)) + 1
+        run.usage = usage
+        run.updated_at = _now()
 
-    async def _execute_think_step(
-        self,
-        session: AsyncSession,
-        run: AgentRun,
-        step: AgentStep,
-    ) -> None:
-        step_store = AgentStepStore(session)
-        steps = await step_store.list_for_run(run.id)
-        prior_steps = [item for item in steps if item.id != step.id]
-        messages = await self._context_builder.build_messages(
-            run=run,
-            recent_steps=prior_steps,
-            tools=self._tool_registry.list_tools(),
-            session=session,
-        )
-        llm_provider = await self._llm_provider_factory(session, run)
-        decision = await llm_provider.decide(messages=messages, tools=self._tool_registry.list_tools())
-
-        now = datetime.now(timezone.utc)
-        step.llm_output = decision.reasoning
-        step.token_usage = decision.token_usage.model_dump(mode="json")
-        step.status = AgentStepStatus.COMPLETED
-        step.completed_at = now
-        self._increment_usage(run, step)
-        self._increment_llm_usage(run, decision.token_usage.prompt_tokens, decision.token_usage.completion_tokens)
-        session.add(step)
-        session.add(run)
-        await session.commit()
-        await session.refresh(step)
-        await session.refresh(run)
-        publish_agent_event(
-            publisher=self._event_publisher,
-            message=build_agent_event(event_type="agent_thinking", run=run, step=step, summary=decision.reasoning),
-        )
-
-        next_step_number = await step_store.next_step_number(run.id)
-
-        if decision.action_type == "finish":
-            self._clear_policy_feedback(run)
-            self._reset_duplicate_read_replans(run)
-            self._reset_tool_validation_replans(run)
-            session.add(run)
-            await session.commit()
-            await session.refresh(run)
-            summary_step = AgentStep(
-                run_id=run.id,
-                step_number=next_step_number,
-                type=AgentStepType.SUMMARY,
-                llm_output=decision.final_summary or decision.reasoning,
-                status=AgentStepStatus.PENDING,
-            )
-            await step_store.create(summary_step)
-            return
-
-        if decision.action_type != "tool_call" or not decision.tool_name:
-            raise RuntimeError("LLM decision did not produce a valid tool call or finish action")
-
-        tool = self._tool_registry.get_tool(decision.tool_name)
-        if tool is None:
-            raise RuntimeError(f"LLM selected unknown tool '{decision.tool_name}'")
-
-        policy = self._check_action_policy(
-            run=run,
-            prior_steps=prior_steps,
-            tool_name=decision.tool_name,
-            tool_params=decision.tool_params,
-        )
-        if policy.message:
-            step.llm_output = f"{decision.reasoning}\n\n{policy.message}"
-            session.add(step)
-            await session.commit()
-            await session.refresh(step)
-
-        if policy.mode == "replan":
-            assert policy.message is not None
-            self._register_duplicate_read_replan(run, policy.message)
-            run.updated_at = datetime.now(timezone.utc)
-            session.add(run)
-            await session.commit()
-            await session.refresh(run)
-            await step_store.create(
-                AgentStep(
-                    run_id=run.id,
-                    step_number=next_step_number,
-                    type=AgentStepType.THINK,
-                    status=AgentStepStatus.PENDING,
-                )
-            )
-            return
-
-        if policy.mode == "fail":
-            assert policy.message is not None
-            raise AgentLoopDetectedError(policy.message)
-
-        self._clear_policy_feedback(run)
-        self._reset_duplicate_read_replans(run)
-        self._reset_tool_validation_replans(run)
-        run.updated_at = datetime.now(timezone.utc)
-        session.add(run)
-        await session.commit()
-        await session.refresh(run)
-
-        tool_step = AgentStep(
-            run_id=run.id,
-            step_number=next_step_number,
-            type=AgentStepType.TOOL_CALL,
-            tool_name=decision.tool_name,
-            tool_input=decision.tool_params,
-            status=AgentStepStatus.PENDING,
-            approval_payload={"requires_approval": tool.definition.requires_approval},
-        )
-        await step_store.create(tool_step)
-
-    async def _execute_tool_call_step(
-        self,
-        session: AsyncSession,
-        run: AgentRun,
-        step: AgentStep,
-    ) -> None:
-        tool = self._tool_registry.get_tool(step.tool_name or "")
-        if tool is None:
-            raise RuntimeError(f"Unknown tool '{step.tool_name}'")
-
-        step_store = AgentStepStore(session)
-        prior_steps = [item for item in await step_store.list_for_run(run.id) if item.id != step.id]
-        policy = self._check_action_policy(
-            run=run,
-            prior_steps=prior_steps,
-            tool_name=step.tool_name or "",
-            tool_params=step.tool_input,
-        )
-        if policy.mode != "allow":
-            raise AgentLoopDetectedError(policy.message or "AI Investigator loop detected")
-
-        now = datetime.now(timezone.utc)
-        if tool.definition.requires_approval and step.status == AgentStepStatus.RUNNING:
-            if (step.approval_payload or {}).get("decision") == "approved":
-                pass
-            elif (step.approval_payload or {}).get("decision") == "rejected":
-                run.status = AgentRunStatus.PAUSED
-                run.updated_at = now
-                session.add(run)
-                await session.commit()
-                await session.refresh(run)
-                publish_agent_event(
-                    publisher=self._event_publisher,
-                    message=build_agent_event(event_type="agent_approval_resolved", run=run, step=step),
-                )
-                return
-            elif step.status == AgentStepStatus.RUNNING:
-                step.status = AgentStepStatus.WAITING_APPROVAL
-                step.worker_id = None
-                step.claimed_at = None
-                payload = dict(step.approval_payload or {})
-                payload.update(
-                    {
-                        "tool_name": step.tool_name,
-                        "tool_input": step.tool_input or {},
-                        "requires_approval": True,
-                    }
-                )
-                step.approval_payload = payload
-                run.status = AgentRunStatus.PAUSED
-                run.updated_at = now
-                session.add(run)
-                session.add(step)
-                await session.commit()
-                await session.refresh(run)
-                await session.refresh(step)
-                publish_agent_event(
-                    publisher=self._event_publisher,
-                    message=build_agent_event(event_type="agent_approval_requested", run=run, step=step),
-                )
-                return
-
-        ctx = ToolContext(
-            project_id=run.project_id,
-            user_id=run.user_id,
-            run_id=run.id,
-            scope=ScopeConfig.model_validate(run.scope),
-            session=session,
-        )
-        try:
-            result = await self._tool_registry.execute(step.tool_name or "", step.tool_input or {}, ctx)
-        except HTTPException as exc:
-            if exc.status_code in {400, 404}:
-                detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
-                message = (
-                    f"Policy feedback: {detail}. Use the exact names and entities returned by prior tool results, "
-                    "choose a different valid action, or finish the investigation."
-                )
-                await self._replan_after_tool_validation_error(session, run, step, message)
-                return
-            raise
-        self._record_transform_outcome(run, step, result.data)
-
-        step.status = AgentStepStatus.COMPLETED
-        step.completed_at = now
-        self._increment_usage(run, step)
-        session.add(step)
-        session.add(run)
-        await session.commit()
-        await session.refresh(step)
-        await session.refresh(run)
-        publish_agent_event(
-            publisher=self._event_publisher,
-            message=build_agent_event(event_type="agent_tool_called", run=run, step=step),
-        )
-
-        result_step = AgentStep(
-            run_id=run.id,
-            step_number=await step_store.next_step_number(run.id),
-            type=AgentStepType.TOOL_RESULT,
-            tool_name=step.tool_name,
-            tool_input=step.tool_input,
-            tool_output=result.model_dump(mode="json"),
-            status=AgentStepStatus.COMPLETED,
-            completed_at=datetime.now(timezone.utc),
-        )
-        await step_store.create(result_step)
-        await self._sync_project_memory(session, run)
-        publish_agent_event(
-            publisher=self._event_publisher,
-            message=build_agent_event(event_type="agent_tool_result", run=run, step=result_step, summary=result.summary),
-        )
-
-        next_think = AgentStep(
-            run_id=run.id,
-            step_number=await step_store.next_step_number(run.id),
-            type=AgentStepType.THINK,
-            status=AgentStepStatus.PENDING,
-        )
-        await step_store.create(next_think)
-
-    def _increment_llm_usage(self, run: AgentRun, prompt_tokens: int, completion_tokens: int) -> None:
+    @staticmethod
+    def _record_llm_usage(run: AgentRun, token_usage: TokenUsage) -> None:
         usage = dict(run.usage or {})
         usage["llm_calls"] = int(usage.get("llm_calls", 0)) + 1
-        usage["prompt_tokens"] = int(usage.get("prompt_tokens", 0)) + int(prompt_tokens)
-        usage["completion_tokens"] = int(usage.get("completion_tokens", 0)) + int(completion_tokens)
+        usage["prompt_tokens"] = int(usage.get("prompt_tokens", 0)) + int(token_usage.prompt_tokens)
+        usage["completion_tokens"] = int(usage.get("completion_tokens", 0)) + int(token_usage.completion_tokens)
         run.usage = usage
-        run.updated_at = datetime.now(timezone.utc)
+        run.updated_at = _now()
+
+    def _publish(self, event_type: str, run: AgentRun, step: AgentStep | None, summary: str | None = None) -> None:
+        publish_agent_event(
+            publisher=self._event_publisher,
+            message=build_agent_event(event_type=event_type, run=run, step=step, summary=summary),
+        )
 
 
 async def poll_orchestrator(

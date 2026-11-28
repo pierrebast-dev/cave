@@ -506,3 +506,54 @@ async def test_api_token_enforced_on_agent_routes(client: AsyncClient, monkeypat
 async def test_ids_are_uuid_strings(client: AsyncClient):
     iid = await _inv(client)
     UUID(iid)
+
+
+async def test_agent_run_api_exposes_phase_plan_and_discoveries(client: AsyncClient):
+    """docs/STEP5-SPEC.md §3: run shape returned by start/get/list/cancel."""
+    iid = await _inv(client, "AgentRunShape")
+    start = await client.post(
+        f"{API}/projects/{iid}/agent/start",
+        json={
+            "prompt": "Map the family",
+            "scope": {"mode": "all", "entity_ids": []},
+            "provider": "ollama",
+            "model": "llama3.1",
+            "auto_approve": True,
+        },
+    )
+    assert start.status_code == 201, start.text
+    run = start.json()
+    assert run["status"] == "pending" and run["phase"] == "plan"
+    assert run["plan"] == [] and run["discoveries"] == []
+    assert run["config"]["auto_approve"] is True
+
+    listed = (await client.get(f"{API}/projects/{iid}/agent/runs")).json()
+    assert listed[0]["id"] == run["id"] and "plan" in listed[0] and "discoveries" in listed[0]
+    steps = (await client.get(f"{API}/projects/{iid}/agent/runs/{run['id']}/steps")).json()
+    assert [(s["type"], s["status"]) for s in steps] == [("plan", "pending")]
+
+    cancelled = (await client.post(f"{API}/projects/{iid}/agent/runs/{run['id']}/cancel")).json()
+    assert cancelled["status"] == "cancelled" and cancelled["phase"] == "done"
+    steps = (await client.get(f"{API}/projects/{iid}/agent/runs/{run['id']}/steps")).json()
+    assert steps[0]["status"] == "rejected"  # closed: the worker will not pick it up
+
+    spec = (await client.get("/openapi.json")).json()
+    schemas = spec["components"]["schemas"]
+    assert {"AgentRunRead", "AgentPlanItem", "AgentDiscovery"} <= set(schemas)
+    get_run = spec["paths"]["/api/v1/projects/{project_id}/agent/runs/{run_id}"]["get"]
+    assert "AgentRunRead" in str(get_run["responses"]["200"])
+
+
+async def test_agent_approval_rejects_step_not_waiting(client: AsyncClient):
+    iid = await _inv(client, "AgentApprovalGuard")
+    run = (
+        await client.post(
+            f"{API}/projects/{iid}/agent/start",
+            json={"prompt": "x", "scope": {"mode": "all", "entity_ids": []}, "provider": "ollama", "model": "m"},
+        )
+    ).json()
+    step = (await client.get(f"{API}/projects/{iid}/agent/runs/{run['id']}/steps")).json()[0]
+    resp = await client.post(f"{API}/projects/{iid}/agent/runs/{run['id']}/steps/{step['id']}/approve", json={})
+    assert resp.status_code == 400
+    resp = await client.post(f"{API}/projects/{iid}/agent/runs/{run['id']}/steps/{uuid4()}/reject", json={})
+    assert resp.status_code == 404

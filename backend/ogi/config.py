@@ -127,6 +127,8 @@ class Settings(BaseSettings):
     agent_max_max_runtime_sec: int = 3600
     agent_claim_timeout_sec: int = 300
     agent_worker_poll_interval_sec: float = 1.0
+    # Upper bound on the number of executable items in a run's plan.
+    agent_max_plan_items: int = 8
     # Run the investigator poll loop as a background task in the API process.
     agent_worker_enabled: bool = True
     llm_provider: str = ""

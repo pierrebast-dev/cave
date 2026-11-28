@@ -8,11 +8,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from ogi.agent.models import (
     AgentRun,
     AgentProjectMemoryRead,
+    AgentRunPhase,
+    AgentRunRead,
     AgentRunStatus,
     AgentStep,
     AgentStepStatus,
     AgentStepType,
     BudgetConfig,
+    PlanItemStatus,
     ScopeConfig,
     StartAgentRunRequest,
     StepApprovalRequest,
@@ -33,7 +36,14 @@ from ogi.agent.settings_models import (
     AgentSettingsUpdate,
 )
 from ogi.agent.settings_store import AgentSettingsStore
-from ogi.agent.orchestrator import build_agent_event, publish_agent_event
+from ogi.agent.orchestrator import (
+    build_agent_event,
+    publish_agent_event,
+    record_approval_wait,
+    schedule_next_step,
+    skip_open_plan_items,
+    update_plan_item,
+)
 from ogi.agent.store import AgentRunStore, AgentStepStore
 from ogi.api.dependencies import (
     require_project,
@@ -79,34 +89,18 @@ def _default_budget(payload: BudgetConfig | None) -> dict[str, int]:
     }
 
 
-def _summarize_attempted_actions_for_retry(steps: list[AgentStep]) -> list[str]:
+def _summarize_attempted_actions_for_retry(source_run: AgentRun) -> list[str]:
+    """Plan items the previous run already executed (fed to the next planner)."""
     summaries: list[str] = []
-    seen: set[str] = set()
-    for step in steps:
-        if step.type != AgentStepType.TOOL_CALL or not step.tool_name:
-            continue
-        params = step.tool_input or {}
-        if step.tool_name == "run_transform":
-            signature = f"{step.tool_name}:{params.get('transform_name')}:{params.get('entity_id') or params.get('entity_value')}"
-        else:
-            signature = f"{step.tool_name}:{str(params)}"
-        if signature in seen:
-            continue
-        seen.add(signature)
-        summaries.append(f"{step.tool_name} {str(params)[:200]}")
+    for item in source_run.plan or []:
+        if item.get("status") in (PlanItemStatus.DONE.value, PlanItemStatus.FAILED.value):
+            summaries.append(f"{item.get('tool_name')} {item.get('transform_name') or ''} on "
+                             f"{item.get('entity_value') or item.get('entity_id')} [{item.get('status')}]")
     return summaries[-12:]
 
 
-def _render_retry_step_snapshot(step: AgentStep) -> str:
-    base = f"step {step.step_number}: {step.type.value} [{step.status.value}]"
-    if step.tool_name:
-        base += f" tool={step.tool_name}"
-    if step.llm_output:
-        base += f" reasoning={step.llm_output[:240]}"
-    elif step.tool_output:
-        summary = str((step.tool_output or {}).get("summary") or step.tool_output)[:240]
-        base += f" output={summary}"
-    return base
+def _plan_step(run_id: UUID) -> AgentStep:
+    return AgentStep(run_id=run_id, step_number=1, type=AgentStepType.PLAN, status=AgentStepStatus.PENDING)
 
 async def _build_agent_settings_response(
     *,
@@ -135,7 +129,7 @@ async def _load_step_or_404(run_id: UUID, step_id: UUID, store: AgentStepStore) 
     return step
 
 
-@router.post("/start", response_model=AgentRun, status_code=201)
+@router.post("/start", response_model=AgentRunRead, status_code=201)
 async def start_agent_run(
     project_id: UUID,
     data: StartAgentRunRequest,
@@ -144,7 +138,7 @@ async def start_agent_run(
     step_store: AgentStepStore = Depends(get_agent_step_store),
     settings_store: AgentSettingsStore = Depends(get_agent_settings_store),
     audit_store: AuditLogStore = Depends(get_audit_log_store),
-) -> AgentRun:
+) -> AgentRunRead:
     if not data.prompt.strip():
         raise HTTPException(status_code=400, detail="Prompt is required")
     if data.scope.mode == "selected" and len(data.scope.entity_ids) == 0:
@@ -180,19 +174,16 @@ async def start_agent_run(
         model=model,
         config={
             "provider_service": LLM_PROVIDER_SERVICE_MAP.get(provider, provider),
+            "auto_approve": bool(data.auto_approve),
         },
         budget=_default_budget(data.budget),
         usage=UsageInfo().model_dump(mode="json"),
+        phase=AgentRunPhase.PLAN,
+        plan=[],
+        discoveries=[],
     )
     created = await run_store.create(run)
-    await step_store.create(
-        AgentStep(
-            run_id=created.id,
-            step_number=1,
-            type=AgentStepType.THINK,
-            status=AgentStepStatus.PENDING,
-        )
-    )
+    await step_store.create(_plan_step(created.id))
     await audit_store.create(
         project_id,
         LOCAL_USER_ID,
@@ -213,7 +204,7 @@ async def start_agent_run(
             run=created,
         ),
     )
-    return created
+    return AgentRunRead.from_run(created)
 
 
 @router.get("/settings", response_model=AgentSettingsRead)
@@ -307,14 +298,14 @@ async def reset_agent_project_memory(
     )
 
 
-@router.get("/runs", response_model=list[AgentRun])
+@router.get("/runs", response_model=list[AgentRunRead])
 async def list_agent_runs(
     project_id: UUID,
     statuses: str | None = Query(default=None, description="Comma-separated run statuses"),
     limit: int = Query(200, ge=1, le=1000),
     _project: Project = Depends(require_project),
     run_store: AgentRunStore = Depends(get_agent_run_store),
-) -> list[AgentRun]:
+) -> list[AgentRunRead]:
     parsed_statuses: list[AgentRunStatus] | None = None
     if statuses:
         parsed_statuses = []
@@ -326,17 +317,19 @@ async def list_agent_runs(
                 parsed_statuses.append(AgentRunStatus(raw))
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=f"Invalid agent run status '{raw}'") from exc
-    return await run_store.list_by_project(project_id, parsed_statuses, limit=limit)
+    runs = await run_store.list_by_project(project_id, parsed_statuses, limit=limit)
+    return [AgentRunRead.from_run(run) for run in runs]
 
 
-@router.get("/runs/{run_id}", response_model=AgentRun)
+@router.get("/runs/{run_id}", response_model=AgentRunRead)
 async def get_agent_run(
     project_id: UUID,
     run_id: UUID,
     _project: Project = Depends(require_project),
     run_store: AgentRunStore = Depends(get_agent_run_store),
-) -> AgentRun:
-    return await _load_run_or_404(project_id, run_id, run_store)
+) -> AgentRunRead:
+    """Run with its ordered ``plan`` (item statuses) and ``discoveries`` (created entities/edges)."""
+    return AgentRunRead.from_run(await _load_run_or_404(project_id, run_id, run_store))
 
 
 @router.get("/runs/{run_id}/steps", response_model=list[AgentStep])
@@ -351,20 +344,35 @@ async def list_agent_steps(
     return await step_store.list_for_run(run_id)
 
 
-@router.post("/runs/{run_id}/cancel", response_model=AgentRun)
+@router.post("/runs/{run_id}/cancel", response_model=AgentRunRead)
 async def cancel_agent_run(
     project_id: UUID,
     run_id: UUID,
     _project: Project = Depends(require_project),
     run_store: AgentRunStore = Depends(get_agent_run_store),
+    step_store: AgentStepStore = Depends(get_agent_step_store),
     audit_store: AuditLogStore = Depends(get_audit_log_store),
-) -> AgentRun:
+) -> AgentRunRead:
     run = await _load_run_or_404(project_id, run_id, run_store)
     if run.status in (AgentRunStatus.COMPLETED, AgentRunStatus.FAILED, AgentRunStatus.CANCELLED):
         raise HTTPException(status_code=400, detail=f"Cannot cancel a {_enum_value(run.status)} run")
 
+    now = datetime.now(timezone.utc)
+    # Close every open step so the worker never picks this run up again.
+    for step in await step_store.list_for_run(run.id):
+        if step.status in (
+            AgentStepStatus.PENDING,
+            AgentStepStatus.APPROVED,
+            AgentStepStatus.WAITING_APPROVAL,
+            AgentStepStatus.RUNNING,
+        ):
+            step.status = AgentStepStatus.REJECTED
+            step.completed_at = now
+            step_store.session.add(step)
+    skip_open_plan_items(run, "Run cancelled")
     run.status = AgentRunStatus.CANCELLED
-    run.completed_at = datetime.now(timezone.utc)
+    run.phase = AgentRunPhase.DONE
+    run.completed_at = now
     updated = await run_store.save(run)
     await audit_store.create(
         project_id,
@@ -376,16 +384,11 @@ async def cancel_agent_run(
             details={"run_id": str(updated.id)},
         ),
     )
-    publish_agent_event(
-        build_agent_event(
-            event_type="agent_run_cancelled",
-            run=updated,
-        ),
-    )
-    return updated
+    publish_agent_event(build_agent_event(event_type="agent_run_cancelled", run=updated))
+    return AgentRunRead.from_run(updated)
 
 
-@router.post("/runs/{run_id}/retry", response_model=AgentRun, status_code=201)
+@router.post("/runs/{run_id}/retry", response_model=AgentRunRead, status_code=201)
 async def retry_agent_run(
     project_id: UUID,
     run_id: UUID,
@@ -393,7 +396,8 @@ async def retry_agent_run(
     run_store: AgentRunStore = Depends(get_agent_run_store),
     step_store: AgentStepStore = Depends(get_agent_step_store),
     audit_store: AuditLogStore = Depends(get_audit_log_store),
-) -> AgentRun:
+) -> AgentRunRead:
+    """Start a new run with the same goal; the planner sees what the previous run did."""
     source_run = await _load_run_or_404(project_id, run_id, run_store)
     if source_run.status not in (AgentRunStatus.FAILED, AgentRunStatus.COMPLETED, AgentRunStatus.CANCELLED):
         raise HTTPException(status_code=400, detail=f"Cannot retry a {_enum_value(source_run.status)} run")
@@ -402,15 +406,7 @@ async def retry_agent_run(
     if active is not None:
         raise HTTPException(status_code=409, detail="An active AI investigation already exists for this project")
 
-    source_steps = await step_store.list_for_run(source_run.id)
-    completed_steps = [
-        step for step in source_steps
-        if step.status == AgentStepStatus.COMPLETED
-    ]
-    last_completed_step = completed_steps[-1] if completed_steps else None
-    recent_snapshots = [_render_retry_step_snapshot(step) for step in completed_steps[-6:]]
-    attempted_actions = _summarize_attempted_actions_for_retry(source_steps)
-
+    source_config = source_run.config or {}
     new_run = AgentRun(
         project_id=project_id,
         user_id=LOCAL_USER_ID,
@@ -420,29 +416,26 @@ async def retry_agent_run(
         provider=source_run.provider,
         model=source_run.model,
         config={
-            "provider_service": (source_run.config or {}).get("provider_service", LLM_PROVIDER_SERVICE_MAP.get(source_run.provider, source_run.provider)),
+            "provider_service": source_config.get(
+                "provider_service", LLM_PROVIDER_SERVICE_MAP.get(source_run.provider, source_run.provider)
+            ),
+            "auto_approve": bool(source_config.get("auto_approve")),
             "resume_context": {
                 "source_run_id": str(source_run.id),
                 "source_status": _enum_value(source_run.status),
                 "source_summary": source_run.summary or "",
                 "source_error": source_run.error or "",
-                "last_completed_step_number": None if last_completed_step is None else last_completed_step.step_number,
-                "recent_steps": recent_snapshots,
-                "attempted_actions": attempted_actions,
+                "attempted_actions": _summarize_attempted_actions_for_retry(source_run),
             },
         },
         budget=dict(source_run.budget or {}),
         usage=UsageInfo().model_dump(mode="json"),
+        phase=AgentRunPhase.PLAN,
+        plan=[],
+        discoveries=[],
     )
     created = await run_store.create(new_run)
-    await step_store.create(
-        AgentStep(
-            run_id=created.id,
-            step_number=1,
-            type=AgentStepType.THINK,
-            status=AgentStepStatus.PENDING,
-        )
-    )
+    await step_store.create(_plan_step(created.id))
     await audit_store.create(
         project_id,
         LOCAL_USER_ID,
@@ -458,13 +451,8 @@ async def retry_agent_run(
             },
         ),
     )
-    publish_agent_event(
-        build_agent_event(
-            event_type="agent_run_started",
-            run=created,
-        ),
-    )
-    return created
+    publish_agent_event(build_agent_event(event_type="agent_run_started", run=created))
+    return AgentRunRead.from_run(created)
 
 
 @router.post("/runs/{run_id}/steps/{step_id}/approve", response_model=AgentStep)
@@ -478,6 +466,7 @@ async def approve_agent_step(
     step_store: AgentStepStore = Depends(get_agent_step_store),
     audit_store: AuditLogStore = Depends(get_audit_log_store),
 ) -> AgentStep:
+    """Approve a waiting plan item; ``approve_all`` also approves every later item."""
     run = await _load_run_or_404(project_id, run_id, run_store)
     step = await _load_step_or_404(run.id, step_id, step_store)
     if step.status != AgentStepStatus.WAITING_APPROVAL:
@@ -491,9 +480,13 @@ async def approve_agent_step(
     step.status = AgentStepStatus.APPROVED
     step.completed_at = datetime.now(timezone.utc)
     updated = await step_store.save(step)
+    update_plan_item(run, approval_payload.get("plan_item_id"), status=PlanItemStatus.PENDING.value)
+    record_approval_wait(run, approval_payload)
+    if _data.approve_all:
+        run.config = {**(run.config or {}), "auto_approve": True}
     if run.status == AgentRunStatus.PAUSED:
         run.status = AgentRunStatus.PENDING
-        await run_store.save(run)
+    await run_store.save(run)
     await audit_store.create(
         project_id,
         LOCAL_USER_ID,
@@ -501,16 +494,10 @@ async def approve_agent_step(
             action="agent.approval_granted",
             resource_type="agent_step",
             resource_id=str(updated.id),
-            details={"run_id": str(run.id), "step_id": str(updated.id)},
+            details={"run_id": str(run.id), "step_id": str(updated.id), "approve_all": _data.approve_all},
         ),
     )
-    publish_agent_event(
-        build_agent_event(
-            event_type="agent_approval_resolved",
-            run=run,
-            step=updated,
-        ),
-    )
+    publish_agent_event(build_agent_event(event_type="agent_approval_resolved", run=run, step=updated))
     return updated
 
 
@@ -525,6 +512,7 @@ async def reject_agent_step(
     step_store: AgentStepStore = Depends(get_agent_step_store),
     audit_store: AuditLogStore = Depends(get_audit_log_store),
 ) -> AgentStep:
+    """Reject a waiting plan item: it is skipped and the run moves on to the next item."""
     run = await _load_run_or_404(project_id, run_id, run_store)
     step = await _load_step_or_404(run.id, step_id, step_store)
     if step.status != AgentStepStatus.WAITING_APPROVAL:
@@ -538,9 +526,24 @@ async def reject_agent_step(
     step.status = AgentStepStatus.REJECTED
     step.completed_at = datetime.now(timezone.utc)
     updated = await step_store.save(step)
+
+    item_id = approval_payload.get("plan_item_id")
+    record_approval_wait(run, approval_payload)
     if run.status != AgentRunStatus.CANCELLED:
-        run.status = AgentRunStatus.PAUSED
-        await run_store.save(run)
+        if item_id:
+            update_plan_item(
+                run,
+                item_id,
+                status=PlanItemStatus.SKIPPED.value,
+                error="Rejected by the analyst" + (f": {_data.note}" if _data.note else ""),
+                completed_at=datetime.now(timezone.utc),
+            )
+            run.status = AgentRunStatus.PENDING
+            # Queue the next item (or the synthesis) so the run goes on.
+            await schedule_next_step(run_store.session, run)
+        else:  # legacy approval step without a plan item
+            run.status = AgentRunStatus.PAUSED
+            await run_store.save(run)
     await audit_store.create(
         project_id,
         LOCAL_USER_ID,
@@ -551,11 +554,5 @@ async def reject_agent_step(
             details={"run_id": str(run.id), "step_id": str(updated.id)},
         ),
     )
-    publish_agent_event(
-        build_agent_event(
-            event_type="agent_approval_resolved",
-            run=run,
-            step=updated,
-        ),
-    )
+    publish_agent_event(build_agent_event(event_type="agent_approval_resolved", run=run, step=updated))
     return updated

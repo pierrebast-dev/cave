@@ -100,7 +100,9 @@ async def _run_agent_worker(transform_engine: TransformEngine) -> None:
         transform_engine=transform_engine,
         transform_execution_service=execution_service,
     )
-    context_builder = AgentContextBuilder()
+    context_builder = AgentContextBuilder(
+        transform_lister=lambda entity: [t.name for t in transform_engine.list_for_entity(entity)],
+    )
     worker_id = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4()}"
     logger.info("Starting in-process AI Investigator worker %s", worker_id)
 

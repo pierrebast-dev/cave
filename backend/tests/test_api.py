@@ -507,6 +507,18 @@ async def test_agent_retry_run_creates_new_run_with_resume_context(client: Async
         run.status = AgentRunStatus.FAILED
         run.error = "AI Investigator max_steps budget exceeded"
         run.summary = "Reached the YouTube URL and ran url_to_links."
+        run.plan = [
+            {
+                "id": "item-1",
+                "index": 0,
+                "title": "Links of the channel page",
+                "tool_name": "run_transform",
+                "transform_name": "url_to_links",
+                "entity_id": "abc",
+                "entity_value": "https://www.youtube.com/@x",
+                "status": "done",
+            }
+        ]
         session.add(run)
         session.add(
             AgentStep(
@@ -538,7 +550,8 @@ async def test_agent_retry_run_creates_new_run_with_resume_context(client: Async
 
     steps = await client.get(f"/api/v1/projects/{project_id}/agent/runs/{body['id']}/steps")
     assert steps.status_code == 200
-    assert steps.json()[0]["type"] == "think"
+    assert steps.json()[0]["type"] == "plan"
+    assert run_data["phase"] == "plan" and run_data["plan"] == []
 
 
 # ---------------------------------------------------------------------------

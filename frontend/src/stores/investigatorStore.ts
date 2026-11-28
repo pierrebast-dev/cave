@@ -1,41 +1,45 @@
 import { create } from "zustand";
 import { api } from "../api/client";
-import type { AgentEventMessage, AgentRun, AgentRunStatus, AgentStep, ScopeConfig } from "../types/agent";
+import { isRunActive } from "../lib/agentRun";
+import type { AgentEventMessage, AgentRun, ScopeConfig } from "../types/agent";
+
+/** Poll interval while a run is active (agent events are not streamed to the UI yet). */
+export const RUN_POLL_INTERVAL_MS = 1500;
 
 interface InvestigatorState {
   projectId: string | null;
+  /** The run shown in the panel: the active one, else the latest finished one. */
   activeRun: AgentRun | null;
-  steps: AgentStep[];
   isLoading: boolean;
   error: string | null;
-  startRun: (projectId: string, prompt: string, scope: ScopeConfig) => Promise<void>;
+  startRun: (projectId: string, prompt: string, scope: ScopeConfig, autoApprove?: boolean) => Promise<void>;
   loadActiveRun: (projectId: string) => Promise<void>;
   refreshRun: (projectId: string, runId: string) => Promise<void>;
   cancelRun: (projectId: string, runId?: string) => Promise<void>;
   retryRun: (projectId: string, runId?: string) => Promise<void>;
-  approveStep: (projectId: string, runId: string, stepId: string, note?: string) => Promise<void>;
-  rejectStep: (projectId: string, runId: string, stepId: string, note?: string) => Promise<void>;
+  approveStep: (projectId: string, runId: string, stepId: string, approveAll?: boolean) => Promise<void>;
+  rejectStep: (projectId: string, runId: string, stepId: string) => Promise<void>;
+  /** Hide the finished run and show the prompt again. */
+  clearRun: () => void;
   handleMessage: (projectId: string, msg: AgentEventMessage) => Promise<void>;
   reset: () => void;
 }
 
-const ACTIVE_STATUSES: AgentRunStatus[] = ["pending", "running", "paused"];
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export const useInvestigatorStore = create<InvestigatorState>((set, get) => ({
   projectId: null,
   activeRun: null,
-  steps: [],
   isLoading: false,
   error: null,
 
-  startRun: async (projectId, prompt, scope) => {
+  startRun: async (projectId, prompt, scope, autoApprove = false) => {
     set({ isLoading: true, error: null });
     try {
-      const run = await api.agent.start(projectId, { prompt, scope });
-      const steps = await api.agent.listSteps(projectId, run.id);
-      set({ projectId, activeRun: run, steps, isLoading: false });
+      const run = await api.agent.start(projectId, { prompt, scope, auto_approve: autoApprove });
+      set({ projectId, activeRun: run, isLoading: false });
     } catch (error) {
-      set({ error: error instanceof Error ? error.message : String(error), isLoading: false });
+      set({ error: message(error), isLoading: false });
       throw error;
     }
   },
@@ -43,28 +47,21 @@ export const useInvestigatorStore = create<InvestigatorState>((set, get) => ({
   loadActiveRun: async (projectId) => {
     set({ projectId, isLoading: true, error: null });
     try {
-      const runs = await api.agent.listRuns(projectId, [...ACTIVE_STATUSES]);
-      const activeRun = runs[0] ?? null;
-      if (!activeRun) {
-        set({ projectId, activeRun: null, steps: [], isLoading: false });
-        return;
-      }
-      const steps = await api.agent.listSteps(projectId, activeRun.id);
-      set({ projectId, activeRun, steps, isLoading: false });
+      const runs = await api.agent.listRuns(projectId, undefined, 1);
+      set({ projectId, activeRun: runs[0] ?? null, isLoading: false });
     } catch (error) {
-      set({ error: error instanceof Error ? error.message : String(error), isLoading: false });
+      set({ error: message(error), isLoading: false });
     }
   },
 
   refreshRun: async (projectId, runId) => {
     try {
-      const [run, steps] = await Promise.all([
-        api.agent.getRun(projectId, runId),
-        api.agent.listSteps(projectId, runId),
-      ]);
-      set({ projectId, activeRun: run, steps, error: null });
+      const run = await api.agent.getRun(projectId, runId);
+      // Ignore a late response for a project / run the panel no longer shows.
+      if (get().projectId !== projectId || (get().activeRun && get().activeRun?.id !== runId)) return;
+      set({ activeRun: run, error: null });
     } catch (error) {
-      set({ error: error instanceof Error ? error.message : String(error) });
+      set({ error: message(error) });
     }
   },
 
@@ -74,10 +71,9 @@ export const useInvestigatorStore = create<InvestigatorState>((set, get) => ({
     set({ isLoading: true, error: null });
     try {
       const run = await api.agent.cancel(projectId, targetRunId);
-      const steps = await api.agent.listSteps(projectId, targetRunId);
-      set({ activeRun: run, steps, isLoading: false });
+      set({ activeRun: run, isLoading: false });
     } catch (error) {
-      set({ error: error instanceof Error ? error.message : String(error), isLoading: false });
+      set({ error: message(error), isLoading: false });
     }
   },
 
@@ -87,54 +83,48 @@ export const useInvestigatorStore = create<InvestigatorState>((set, get) => ({
     set({ isLoading: true, error: null });
     try {
       const run = await api.agent.retry(projectId, targetRunId);
-      const steps = await api.agent.listSteps(projectId, run.id);
-      set({ activeRun: run, steps, isLoading: false });
+      set({ activeRun: run, isLoading: false });
     } catch (error) {
-      set({ error: error instanceof Error ? error.message : String(error), isLoading: false });
+      set({ error: message(error), isLoading: false });
     }
   },
 
-  approveStep: async (projectId, runId, stepId, note) => {
+  approveStep: async (projectId, runId, stepId, approveAll = false) => {
     set({ isLoading: true, error: null });
     try {
-      await api.agent.approveStep(projectId, runId, stepId, note);
+      await api.agent.approveStep(projectId, runId, stepId, undefined, approveAll);
       await get().refreshRun(projectId, runId);
       set({ isLoading: false });
     } catch (error) {
-      set({ error: error instanceof Error ? error.message : String(error), isLoading: false });
+      set({ error: message(error), isLoading: false });
     }
   },
 
-  rejectStep: async (projectId, runId, stepId, note) => {
+  rejectStep: async (projectId, runId, stepId) => {
     set({ isLoading: true, error: null });
     try {
-      await api.agent.rejectStep(projectId, runId, stepId, note);
+      await api.agent.rejectStep(projectId, runId, stepId);
       await get().refreshRun(projectId, runId);
       set({ isLoading: false });
     } catch (error) {
-      set({ error: error instanceof Error ? error.message : String(error), isLoading: false });
+      set({ error: message(error), isLoading: false });
     }
+  },
+
+  clearRun: () => {
+    if (isRunActive(get().activeRun)) return;
+    set({ activeRun: null, error: null });
   },
 
   handleMessage: async (projectId, msg) => {
-    const state = get();
-    if (state.projectId !== projectId) {
-      return;
-    }
-    const activeRun = state.activeRun;
-    if (activeRun && activeRun.id !== msg.run_id && !ACTIVE_STATUSES.includes(activeRun.status)) {
-      return;
-    }
+    const { projectId: current, activeRun } = get();
+    if (current !== projectId) return;
+    if (activeRun && activeRun.id !== msg.run_id && isRunActive(activeRun)) return;
+    set({ activeRun: activeRun && activeRun.id === msg.run_id ? activeRun : null });
     await get().refreshRun(projectId, msg.run_id);
   },
 
   reset: () => {
-    set({
-      projectId: null,
-      activeRun: null,
-      steps: [],
-      isLoading: false,
-      error: null,
-    });
+    set({ projectId: null, activeRun: null, isLoading: false, error: null });
   },
 }));

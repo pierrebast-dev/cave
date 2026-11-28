@@ -35,3 +35,17 @@ export function fitGraphToView(
   if (duration > 0) void camera.animate(state, { duration });
   else camera.setState(state);
 }
+
+/**
+ * Centre the camera on one node, zooming in a little (never out). No-op when the
+ * node is not rendered (e.g. hidden by a filter).
+ */
+export function centerCameraOnNode(sigma: Sigma | null | undefined, nodeId: string, duration = 300): boolean {
+  const data = sigma?.getNodeDisplayData(nodeId);
+  if (!sigma || !data) return false;
+  const camera = sigma.getCamera();
+  const state = { x: data.x, y: data.y, ratio: Math.min(camera.getState().ratio, 0.8) };
+  if (duration > 0) void camera.animate(state, { duration });
+  else camera.setState(state);
+  return true;
+}

@@ -20,13 +20,16 @@ class AgentRunStatus(str, Enum):
 
 
 class AgentStepType(str, Enum):
-    THINK = "think"
+    # Pipeline steps (docs/STEP5-SPEC.md): plan -> tool_call/tool_result per plan item -> summary.
+    PLAN = "plan"
     TOOL_CALL = "tool_call"
     TOOL_RESULT = "tool_result"
+    SUMMARY = "summary"
+    # Legacy values: rows written by the former free ReAct loop must still load.
+    THINK = "think"
     APPROVAL_REQUEST = "approval_request"
     APPROVAL_RESPONSE = "approval_response"
     ERROR = "error"
-    SUMMARY = "summary"
 
 
 class AgentStepStatus(str, Enum):
@@ -37,6 +40,65 @@ class AgentStepStatus(str, Enum):
     REJECTED = "rejected"
     COMPLETED = "completed"
     FAILED = "failed"
+
+
+class AgentRunPhase(str, Enum):
+    """Where a run is in the single pipeline: plan -> execute -> synthesis -> done."""
+
+    PLAN = "plan"
+    EXECUTE = "execute"
+    SYNTHESIS = "synthesis"
+    DONE = "done"
+
+
+class PlanItemStatus(str, Enum):
+    PENDING = "pending"
+    RUNNING = "running"
+    WAITING_APPROVAL = "waiting_approval"
+    DONE = "done"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
+# Tools a plan item may use: a plan only contains actions that change the graph.
+PLAN_ITEM_TOOLS = ("run_transform", "create_entity")
+
+
+class AgentPlanItem(BaseModel):
+    """One ordered step of a run's plan (stored as JSON in ``agent_runs.plan``)."""
+
+    id: str
+    index: int
+    title: str
+    tool_name: str
+    tool_params: dict[str, Any] = PydanticField(default_factory=dict)
+    transform_name: str | None = None
+    entity_id: str | None = None
+    entity_value: str | None = None
+    status: PlanItemStatus = PlanItemStatus.PENDING
+    step_id: str | None = None
+    summary: str | None = None
+    error: str | None = None
+    discovery_count: int = 0
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+
+
+class AgentDiscovery(BaseModel):
+    """An entity or edge created by the run (stored as JSON in ``agent_runs.discoveries``)."""
+
+    kind: Literal["entity", "edge"]
+    id: str
+    plan_item_id: str | None = None
+    plan_item_index: int | None = None
+    entity_type: str | None = None
+    value: str | None = None
+    confidence: str | None = None
+    source_id: str | None = None
+    target_id: str | None = None
+    label: str | None = None
+    produced_by: str | None = None
+    created_at: datetime | None = None
 
 
 class ScopeConfig(BaseModel):
@@ -64,10 +126,18 @@ class StartAgentRunRequest(BaseModel):
     budget: BudgetConfig | None = None
     provider: str | None = None
     model: str | None = None
+    auto_approve: bool = PydanticField(
+        default=False,
+        description="Run every plan item without asking for approval.",
+    )
 
 
 class StepApprovalRequest(BaseModel):
     note: str | None = None
+    approve_all: bool = PydanticField(
+        default=False,
+        description="Approve this step and every later plan item of the run.",
+    )
 
 
 class AgentEventMessage(BaseModel):
@@ -125,6 +195,25 @@ class AgentRun(SQLModel, table=True):
     usage: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     summary: str | None = None
     error: str | None = None
+    phase: AgentRunPhase = Field(
+        default=AgentRunPhase.PLAN,
+        sa_column=Column(
+            SAEnum(
+                AgentRunPhase,
+                native_enum=False,
+                length=16,
+                values_callable=lambda enum_cls: [item.value for item in enum_cls],
+            ),
+            nullable=False,
+            server_default=AgentRunPhase.PLAN.value,
+        ),
+    )
+    plan: list[dict[str, Any]] = Field(
+        default_factory=list, sa_column=Column(JSON, nullable=False, server_default="[]")
+    )
+    discoveries: list[dict[str, Any]] = Field(
+        default_factory=list, sa_column=Column(JSON, nullable=False, server_default="[]")
+    )
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc),
         sa_column=Column(DateTime(timezone=True)),
@@ -137,6 +226,54 @@ class AgentRun(SQLModel, table=True):
         default=None,
         sa_column=Column(DateTime(timezone=True), nullable=True),
     )
+
+
+class AgentRunRead(BaseModel):
+    """API shape of a run: the row plus a typed plan and typed discoveries."""
+
+    id: UUID
+    project_id: UUID
+    user_id: UUID
+    status: AgentRunStatus
+    phase: AgentRunPhase
+    scope: dict[str, Any]
+    prompt: str
+    provider: str
+    model: str
+    config: dict[str, Any]
+    budget: dict[str, Any]
+    usage: dict[str, Any]
+    summary: str | None = None
+    error: str | None = None
+    plan: list[AgentPlanItem] = PydanticField(default_factory=list)
+    discoveries: list[AgentDiscovery] = PydanticField(default_factory=list)
+    created_at: datetime
+    updated_at: datetime
+    completed_at: datetime | None = None
+
+    @classmethod
+    def from_run(cls, run: "AgentRun") -> "AgentRunRead":
+        return cls(
+            id=run.id,
+            project_id=run.project_id,
+            user_id=run.user_id,
+            status=run.status,
+            phase=run.phase or AgentRunPhase.PLAN,
+            scope=run.scope or {},
+            prompt=run.prompt,
+            provider=run.provider,
+            model=run.model,
+            config=run.config or {},
+            budget=run.budget or {},
+            usage=run.usage or {},
+            summary=run.summary,
+            error=run.error,
+            plan=[AgentPlanItem.model_validate(item) for item in (run.plan or [])],
+            discoveries=[AgentDiscovery.model_validate(item) for item in (run.discoveries or [])],
+            created_at=run.created_at,
+            updated_at=run.updated_at,
+            completed_at=run.completed_at,
+        )
 
 
 class AgentProjectMemory(SQLModel, table=True):

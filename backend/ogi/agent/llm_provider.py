@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ogi.agent.models import AgentRun
 from ogi.agent.settings_models import AgentModelCatalog, AgentModelOption, AgentSettingsTestResult
-from ogi.agent.tools import ToolDefinition
 from ogi.config import settings
 from ogi.store.api_key_store import ApiKeyStore
 
@@ -22,24 +21,85 @@ class TokenUsage(BaseModel):
     completion_tokens: int = 0
 
 
-class LlmDecision(BaseModel):
-    reasoning: str
-    action_type: str
-    tool_name: str | None = None
-    tool_params: dict[str, Any] = Field(default_factory=dict)
-    final_summary: str | None = None
+class LlmPlanItem(BaseModel):
+    """One plan item as proposed by the LLM (validated before it is stored)."""
+
+    title: str = ""
+    tool_name: str = "run_transform"
+    transform_name: str | None = None
+    entity_id: str | None = None
+    entity_value: str | None = None
+    # Extra tool parameters (create_entity: type, value, link_to_entity_id, edge_label, reason...).
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class LlmPlan(BaseModel):
+    reasoning: str = ""
+    items: list[LlmPlanItem] = Field(default_factory=list)
     token_usage: TokenUsage = Field(default_factory=TokenUsage)
 
 
+class LlmSynthesis(BaseModel):
+    summary: str
+    token_usage: TokenUsage = Field(default_factory=TokenUsage)
+
+
+PLAN_INSTRUCTION = (
+    "You are the planning step of the Cave AI Investigator (an OSINT link-analysis tool). "
+    "Return ONLY a JSON object: {\"reasoning\": str, \"items\": [{\"title\": str, \"tool_name\": "
+    "\"run_transform\"|\"create_entity\", \"transform_name\": str|null, \"entity_id\": str|null, "
+    "\"entity_value\": str|null, \"params\": object}]}. "
+    "Items run in order. For run_transform, transform_name must be one of the transforms listed for "
+    "that entity and entity_id must be an id from the entity list. For create_entity, put type and value "
+    "in params (optionally link_to_entity_id, edge_label, reason). Keep the plan short (at most the "
+    "requested number of items), focused on the goal, and never invent entity ids or transform names."
+)
+
+SYNTHESIS_INSTRUCTION = (
+    "You are the synthesis step of the Cave AI Investigator. Given the goal, the executed plan and the "
+    "entities it discovered, write a short factual summary for the analyst (what was found, what is "
+    "uncertain, suggested next pivots). Do not invent facts. "
+    "Return ONLY a JSON object: {\"summary\": str}."
+)
+
+
+def _parse_json_text(text: str) -> dict[str, Any]:
+    """Parse a JSON object, tolerating ```json fences some models add."""
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.strip("`")
+        if cleaned.lower().startswith("json"):
+            cleaned = cleaned[4:]
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if start == -1 or end == -1:
+        raise RuntimeError("LLM response did not contain a JSON object")
+    parsed = json.loads(cleaned[start : end + 1])
+    if not isinstance(parsed, dict):
+        raise RuntimeError("LLM response JSON is not an object")
+    return parsed
+
+
 class LLMProvider(ABC):
+    """A provider only needs ``complete_json``; plan/synthesize are shared."""
+
     @abstractmethod
-    async def decide(
+    async def complete_json(
         self,
         *,
+        instruction: str,
         messages: list[dict[str, Any]],
-        tools: list[ToolDefinition],
-    ) -> LlmDecision:
+    ) -> tuple[dict[str, Any], TokenUsage]:
         raise NotImplementedError
+
+    async def plan(self, *, messages: list[dict[str, Any]]) -> LlmPlan:
+        data, usage = await self.complete_json(instruction=PLAN_INSTRUCTION, messages=messages)
+        raw_items = data.get("items") or data.get("plan") or []
+        items = [LlmPlanItem.model_validate(item) for item in raw_items if isinstance(item, dict)]
+        return LlmPlan(reasoning=str(data.get("reasoning") or ""), items=items, token_usage=usage)
+
+    async def synthesize(self, *, messages: list[dict[str, Any]]) -> LlmSynthesis:
+        data, usage = await self.complete_json(instruction=SYNTHESIS_INSTRUCTION, messages=messages)
+        return LlmSynthesis(summary=str(data.get("summary") or "").strip(), token_usage=usage)
 
 
 def _provider_error_message(provider: str, response: httpx.Response) -> str:
@@ -104,28 +164,16 @@ class OpenAILLMProvider(LLMProvider):
         self._base_url = base_url
         self._retry_attempts = retry_attempts
 
-    async def decide(
+    async def complete_json(
         self,
         *,
+        instruction: str,
         messages: list[dict[str, Any]],
-        tools: list[ToolDefinition],
-    ) -> LlmDecision:
+    ) -> tuple[dict[str, Any], TokenUsage]:
         if not self._api_key or not self._model:
             raise RuntimeError("LLM provider is not configured")
 
-        tool_schema = [tool.model_dump(mode="json") for tool in tools]
-        system_prompt = (
-            "You are the AI Investigator orchestrator for OpenGraph Intel. "
-            "Return only JSON with fields: reasoning, action_type, tool_name, tool_params, final_summary. "
-            "action_type must be 'tool_call' or 'finish'. tool_name must match one available tool. "
-            "If finishing, set final_summary."
-        )
-        input_messages = [
-            {"role": "system", "content": system_prompt},
-            *messages,
-            {"role": "system", "content": f"Tool schema: {json.dumps(tool_schema)}"},
-        ]
-
+        input_messages = [{"role": "system", "content": instruction}, *messages]
         client = AsyncOpenAI(
             api_key=self._api_key,
             base_url=self._base_url,
@@ -139,13 +187,11 @@ class OpenAILLMProvider(LLMProvider):
                     input=input_messages,
                     text={"format": {"type": "json_object"}},
                 )
-                parsed = json.loads(response.output_text)
                 usage = getattr(response, "usage", None)
-                parsed["token_usage"] = {
-                    "prompt_tokens": int(getattr(usage, "input_tokens", 0) or 0),
-                    "completion_tokens": int(getattr(usage, "output_tokens", 0) or 0),
-                }
-                return LlmDecision.model_validate(parsed)
+                return _parse_json_text(response.output_text), TokenUsage(
+                    prompt_tokens=int(getattr(usage, "input_tokens", 0) or 0),
+                    completion_tokens=int(getattr(usage, "output_tokens", 0) or 0),
+                )
             except Exception as exc:
                 status_code = getattr(exc, "status_code", None)
                 if status_code is not None and status_code < 500 and status_code != 429:
@@ -155,10 +201,12 @@ class OpenAILLMProvider(LLMProvider):
                     raise
                 await asyncio.sleep(min(2 ** (attempt - 1), 8))
 
-        raise RuntimeError("LLM provider did not return a decision")
+        raise RuntimeError("LLM provider did not return a response")
 
 
 class OpenAICompatibleLLMProvider(LLMProvider):
+    """Chat-completions API: used for Gemini (OpenAI endpoint) and Ollama (keyless)."""
+
     def __init__(
         self,
         *,
@@ -167,47 +215,39 @@ class OpenAICompatibleLLMProvider(LLMProvider):
         base_url: str = "https://api.openai.com/v1/chat/completions",
         retry_attempts: int = 3,
         require_api_key: bool = True,
+        timeout: float = 60.0,
     ) -> None:
         self._api_key = api_key or ""
         self._model = model
         self._base_url = base_url
         self._retry_attempts = retry_attempts
         self._require_api_key = require_api_key
+        self._timeout = timeout
 
     @property
     def base_url(self) -> str:
         return self._base_url
 
-    async def decide(
+    async def complete_json(
         self,
         *,
+        instruction: str,
         messages: list[dict[str, Any]],
-        tools: list[ToolDefinition],
-    ) -> LlmDecision:
+    ) -> tuple[dict[str, Any], TokenUsage]:
         if not self._model or (self._require_api_key and not self._api_key):
             raise RuntimeError("LLM provider is not configured")
 
-        tool_schema = [tool.model_dump(mode="json") for tool in tools]
-        instruction = {
-            "role": "system",
-            "content": (
-                "Return only JSON with fields: reasoning, action_type, tool_name, tool_params, final_summary. "
-                "action_type must be 'tool_call' or 'finish'. tool_name must match one available tool. "
-                "If finishing, set final_summary."
-            ),
-        }
         payload = {
             "model": self._model,
-            "messages": [instruction, *messages, {"role": "system", "content": f"Tool schema: {json.dumps(tool_schema)}"}],
+            "messages": [{"role": "system", "content": instruction}, *messages],
             "response_format": {"type": "json_object"},
             "temperature": 0.2,
         }
-
         headers = {"Content-Type": "application/json"}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
 
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with httpx.AsyncClient(timeout=self._timeout) as client:
             for attempt in range(1, self._retry_attempts + 1):
                 response = await client.post(self._base_url, headers=headers, json=payload)
                 if response.status_code < 500 and response.status_code != 429:
@@ -215,18 +255,16 @@ class OpenAICompatibleLLMProvider(LLMProvider):
                         raise RuntimeError(_provider_error_message("OpenAI-compatible", response))
                     data = response.json()
                     message = data["choices"][0]["message"]["content"]
-                    parsed = json.loads(message)
-                    usage = data.get("usage", {})
-                    parsed["token_usage"] = {
-                        "prompt_tokens": int(usage.get("prompt_tokens", 0)),
-                        "completion_tokens": int(usage.get("completion_tokens", 0)),
-                    }
-                    return LlmDecision.model_validate(parsed)
+                    usage = data.get("usage") or {}
+                    return _parse_json_text(message), TokenUsage(
+                        prompt_tokens=int(usage.get("prompt_tokens", 0)),
+                        completion_tokens=int(usage.get("completion_tokens", 0)),
+                    )
                 if attempt == self._retry_attempts:
                     response.raise_for_status()
                 await asyncio.sleep(min(2 ** (attempt - 1), 8))
 
-        raise RuntimeError("LLM provider did not return a decision")
+        raise RuntimeError("LLM provider did not return a response")
 
 
 class AnthropicLLMProvider(LLMProvider):
@@ -241,30 +279,20 @@ class AnthropicLLMProvider(LLMProvider):
         self._model = model
         self._retry_attempts = retry_attempts
 
-    async def decide(
+    async def complete_json(
         self,
         *,
+        instruction: str,
         messages: list[dict[str, Any]],
-        tools: list[ToolDefinition],
-    ) -> LlmDecision:
-        instruction = (
-            "Return only JSON with fields: reasoning, action_type, tool_name, tool_params, final_summary. "
-            "action_type must be 'tool_call' or 'finish'. tool_name must match one available tool. "
-            "If finishing, set final_summary."
-        )
+    ) -> tuple[dict[str, Any], TokenUsage]:
+        # Anthropic takes one system string; fold our system messages into it.
+        system_parts = [instruction] + [m["content"] for m in messages if m.get("role") == "system"]
+        user_parts = [m["content"] for m in messages if m.get("role") != "system"]
         payload = {
             "model": self._model,
-            "max_tokens": 1024,
-            "system": instruction,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": (
-                        f"Tool schema: {json.dumps([tool.model_dump(mode='json') for tool in tools])}\n\n"
-                        f"Conversation: {json.dumps(messages)}"
-                    ),
-                }
-            ],
+            "max_tokens": 2048,
+            "system": "\n\n".join(system_parts),
+            "messages": [{"role": "user", "content": "\n\n".join(user_parts) or "Proceed."}],
         }
         headers = {
             "x-api-key": self._api_key,
@@ -283,39 +311,58 @@ class AnthropicLLMProvider(LLMProvider):
                     if response.is_error:
                         raise RuntimeError(_provider_error_message("Anthropic", response))
                     data = response.json()
-                    content_blocks = data.get("content", [])
                     text = "".join(
                         block.get("text", "")
-                        for block in content_blocks
+                        for block in data.get("content", [])
                         if isinstance(block, dict) and block.get("type") == "text"
                     )
-                    parsed = json.loads(text)
-                    usage = data.get("usage", {})
-                    parsed["token_usage"] = {
-                        "prompt_tokens": int(usage.get("input_tokens", 0)),
-                        "completion_tokens": int(usage.get("output_tokens", 0)),
-                    }
-                    return LlmDecision.model_validate(parsed)
+                    usage = data.get("usage") or {}
+                    return _parse_json_text(text), TokenUsage(
+                        prompt_tokens=int(usage.get("input_tokens", 0)),
+                        completion_tokens=int(usage.get("output_tokens", 0)),
+                    )
                 if attempt == self._retry_attempts:
                     response.raise_for_status()
                 await asyncio.sleep(min(2 ** (attempt - 1), 8))
 
-        raise RuntimeError("LLM provider did not return a decision")
+        raise RuntimeError("LLM provider did not return a response")
 
 
 class ScriptedLLMProvider(LLMProvider):
-    def __init__(self, decisions: Sequence[LlmDecision]) -> None:
-        self._decisions = list(decisions)
+    """Deterministic provider for tests: returns queued plans / syntheses in order.
 
-    async def decide(
+    ``calls`` records ``(kind, messages)`` so tests can inspect the prompts.
+    """
+
+    def __init__(self, responses: Sequence[LlmPlan | LlmSynthesis | Exception]) -> None:
+        self._responses = list(responses)
+        self.calls: list[tuple[str, list[dict[str, Any]]]] = []
+
+    def _next(self, kind: str, expected: type) -> Any:
+        if not self._responses:
+            raise RuntimeError(f"No scripted LLM response remains for the {kind} phase")
+        response = self._responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        if not isinstance(response, expected):
+            raise RuntimeError(f"Scripted response for the {kind} phase is a {type(response).__name__}")
+        return response
+
+    async def complete_json(
         self,
         *,
+        instruction: str,
         messages: list[dict[str, Any]],
-        tools: list[ToolDefinition],
-    ) -> LlmDecision:
-        if not self._decisions:
-            raise RuntimeError("No scripted LLM decisions remain")
-        return self._decisions.pop(0)
+    ) -> tuple[dict[str, Any], TokenUsage]:  # pragma: no cover - plan/synthesize are overridden
+        raise RuntimeError("ScriptedLLMProvider only supports plan() and synthesize()")
+
+    async def plan(self, *, messages: list[dict[str, Any]]) -> LlmPlan:
+        self.calls.append(("plan", messages))
+        return self._next("plan", LlmPlan)
+
+    async def synthesize(self, *, messages: list[dict[str, Any]]) -> LlmSynthesis:
+        self.calls.append(("synthesis", messages))
+        return self._next("synthesis", LlmSynthesis)
 
 
 PROVIDER_DEFAULT_MODELS: dict[str, str] = {
