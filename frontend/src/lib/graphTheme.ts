@@ -149,7 +149,7 @@ export const NODE_SELECTED_BORDER_WIDTH = 3;
 export const CLUSTER_BORDER_WIDTH = 2.5;
 
 export const EDGE_WIDTH = 1;
-export const STRONG_EDGE_WIDTH = 2.5;
+export const STRONG_EDGE_WIDTH = 3.5;
 export const EDGE_LABEL_COLOR = "#8E8E93";
 
 /** Mirrors --confidence-* in styles/globals.css (canvas can't read CSS variables cheaply). */

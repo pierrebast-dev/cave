@@ -3,7 +3,6 @@ import { Crosshair, EyeOff, GitMerge, Link2, Loader2, RotateCcw, ScanSearch } fr
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { LazyLucideIcon } from "@/components/LazyLucideIcon";
 import { centerCameraOnNode } from "@/lib/graphCamera";
 import { formatScore } from "@/lib/resolution";
@@ -12,6 +11,8 @@ import { useResolutionStore } from "@/stores/resolutionStore";
 import { getSigmaRef } from "@/stores/sigmaRef";
 import { ENTITY_TYPE_META, type EntityType } from "@/types/entity";
 import type { Match, MatchEntity } from "@/types/resolution";
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /** Select both entities of a pair on the graph and centre the camera on the first. */
 async function focusPair(match: Match) {
@@ -51,7 +52,7 @@ function MatchRow({ match, onClose }: { match: Match; onClose: () => void }) {
     try {
       const result = await merge(match, a.id);
       toast.success(`Merged into “${result.entity.value}”`, {
-        description: `${result.relationships_moved} relationship(s) and ${result.notes_moved} note(s) moved.`,
+        description: `${plural(result.relationships_moved, "relationship")} and ${plural(result.notes_moved, "note")} moved.`,
       });
     } catch (err) {
       toast.error(`Merge failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -82,7 +83,7 @@ function MatchRow({ match, onClose }: { match: Match; onClose: () => void }) {
               </Badge>
             )}
             <Badge variant="secondary" className="px-1.5 py-0 text-[11px]">
-              {match.kind === "duplicate" ? "Duplicate" : "Link"}
+              {match.kind === "duplicate" ? "Duplicate" : "Shared attribute"}
             </Badge>
           </div>
         </div>
@@ -151,13 +152,13 @@ export function MatchesDialog() {
         {error && <p className="text-sm text-destructive">{error}</p>}
 
         {matches.length > 0 && (
-          <ScrollArea className="max-h-[60vh] pr-3">
+          <div className="-mr-3 max-h-[60vh] overflow-y-auto overscroll-contain pr-3" data-testid="match-list">
             <ul className="space-y-2">
               {matches.map((m) => (
                 <MatchRow key={m.pair_key} match={m} onClose={close} />
               ))}
             </ul>
-          </ScrollArea>
+          </div>
         )}
 
         {dismissedCount > 0 && (

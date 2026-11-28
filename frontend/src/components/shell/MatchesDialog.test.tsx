@@ -97,7 +97,7 @@ describe("MatchesDialog", () => {
     expect(rows[0].textContent).toContain("Same email");
     expect(rows[0].textContent).toContain("Merge");
     // Links (different types) cannot be merged.
-    expect(rows[1].textContent).toContain("Link");
+    expect(rows[1].textContent).toContain("Shared attribute");
     expect(rows[1].textContent).not.toContain("Merge");
     expect(document.body.textContent).toContain("2 ignored pairs hidden");
     expect(useResolutionStore.getState().strongPairs.has(`${A}:${B}`)).toBe(true);
