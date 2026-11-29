@@ -71,9 +71,8 @@ plugins/*
 media/
 backend/media/
 
-# Cave specs are part of the repo
-!docs/API-SPEC-v1.md
-!docs/STEP4-SPEC.md
+# Cave docs are part of the repo
+!docs/*.md
 
 # Private notes and plans (kept local, never pushed)
 links.txt

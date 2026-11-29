@@ -129,7 +129,7 @@ export function ChangePersonImageDialog({
               />
             </label>
             <p className="mt-2 text-xs text-text-muted">
-              OGI stores Person images as local uploaded media.
+              Cave stores Person images as local uploaded media.
             </p>
           </div>
         </div>

@@ -1,0 +1,36 @@
+Cave
+Copyright (C) 2026 Cave contributors
+
+Cave is a modified version ("fork") of OGI — OpenGraph Intel:
+  https://github.com/khashashin/ogi
+  Imported at upstream commit cd95b4a (November 2026).
+  Copyright (C) the OGI authors (khashashin and contributors).
+  Licensed under the GNU Affero General Public License v3.0.
+
+Cave is distributed under the same license, the GNU Affero General Public
+License v3.0 (see LICENSE). This program is distributed in the hope that it
+will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty
+of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+Modifications made in Cave (non-exhaustive; see the git history for the full
+list, every change since the import commit is recorded there):
+
+  - Removed: login and Supabase, sharing/members, Redis/RQ workers, CLI,
+    Transform Hub and plugin system, billing, telemetry and analytics,
+    landing pages, light theme.
+  - Added: agent REST API (investigations, bulk upsert, export, Markdown
+    summary), provenance and confidence on entities and relationships,
+    notes, sources and events, clusters, Timeline and family Tree views,
+    a single-pipeline AI Investigator, entity resolution and merge, SQLite
+    FTS5 search, and a new interface based on shadcn/ui.
+
+The Python package and the OGI_* environment variables keep their upstream
+names ("ogi") so that upstream changes can still be merged.
+
+"OGI" and "OpenGraph Intel" are names of the upstream project. Cave is not
+affiliated with or endorsed by the upstream authors.
+
+Third-party components keep their own licenses. The full list of
+dependencies is in backend/uv.lock and frontend/pnpm-lock.yaml. Notable:
+  - GitHub mark icon (Octicons), MIT License.
+  - shadcn/ui components in frontend/src/components/ui, MIT License.

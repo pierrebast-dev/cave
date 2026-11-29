@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ogi"
 version = "0.9.3"
-description = "OpenGraph Intel — open source link analysis and OSINT framework"
+description = "Cave: a visual brain for an OSINT AI agent (fork of OGI / OpenGraph Intel)"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
 requires-python = ">=3.14"

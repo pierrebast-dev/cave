@@ -21,6 +21,9 @@ from ogi.agent.project_memory_store import AgentProjectMemoryStore
 from ogi.agent.models import AgentRun, AgentRunStatus, AgentStep, AgentStepStatus, AgentStepType
 from ogi.media_storage import MediaPayload, StoredMediaRef
 
+# Smallest valid PNG header: the upload endpoint sniffs the real file type.
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+
 
 def assert_error_envelope(
     response,
@@ -154,7 +157,7 @@ async def test_person_image_upload_updates_person_entity(
 
     upload_resp = await client.post(
         f"/api/v1/projects/{project_id}/entities/{entity_id}/person-image",
-        files={"file": ("avatar.png", b"fake-image-bytes", "image/png")},
+        files={"file": ("avatar.png", PNG_BYTES, "image/png")},
     )
     assert upload_resp.status_code == 200
     body = upload_resp.json()
@@ -193,7 +196,7 @@ async def test_person_image_download_streams_protected_media(
         "ogi.api.entities.load_local_media",
         lambda path, content_type=None: MediaPayload(
             content=b"fake-image-bytes",
-            content_type=content_type or "image/png",
+            content_type="image/png",
         ),
     )
 
@@ -203,6 +206,38 @@ async def test_person_image_download_streams_protected_media(
     assert download_resp.status_code == 200
     assert download_resp.content == b"fake-image-bytes"
     assert download_resp.headers["content-type"].startswith("image/png")
+    assert download_resp.headers["x-content-type-options"] == "nosniff"
+    assert "default-src 'none'" in download_resp.headers["content-security-policy"]
+
+
+@pytest.mark.asyncio
+async def test_person_image_upload_rejects_svg_and_fake_images(client: AsyncClient):
+    resp = await client.post("/api/v1/projects", json={"name": "PersonImageSvg"})
+    project_id = resp.json()["id"]
+    create_resp = await client.post(
+        f"/api/v1/projects/{project_id}/entities",
+        json={"type": "Person", "value": "Jane Doe"},
+    )
+    entity_id = create_resp.json()["id"]
+    url = f"/api/v1/projects/{project_id}/entities/{entity_id}/person-image"
+
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+    for name, content, mime in [
+        ("x.svg", svg, "image/svg+xml"),
+        ("x.png", svg, "image/png"),
+        ("x.png", b"not really a png", "image/png"),
+    ]:
+        upload = await client.post(url, files={"file": (name, content, mime)})
+        assert upload.status_code == 400, name
+
+
+def test_load_local_media_serves_unknown_bytes_as_octet_stream(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    from ogi import media_storage
+
+    monkeypatch.setattr(type(media_storage.settings), "abs_media_path", property(lambda self: tmp_path))
+    (tmp_path / "old.svg").write_bytes(b"<svg><script>alert(1)</script></svg>")
+    payload = media_storage.load_local_media("old.svg", content_type="image/svg+xml")
+    assert payload.content_type == "application/octet-stream"
 
 
 @pytest.mark.asyncio

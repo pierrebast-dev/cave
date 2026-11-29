@@ -14,6 +14,16 @@ from ogi.store.entity_store import EntityStore
 from ogi.store.edge_store import EdgeStore
 from ogi.models.project import Project
 
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe(value: object) -> object:
+    """Neutralise spreadsheet formulas (CSV injection) in exported text cells."""
+    if isinstance(value, str) and value.startswith(_FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
 router = APIRouter(prefix="/projects/{project_id}/export", tags=["export"])
 
 
@@ -74,11 +84,11 @@ async def export_csv(
             "source", "origin_source", "created_at",
         ])
         for e in entities:
-            writer.writerow([
+            writer.writerow([_csv_safe(cell) for cell in [
                 str(e.id), e.type.value, e.value,
                 json.dumps(e.properties), e.weight, e.notes,
                 ",".join(e.tags), e.source, e.origin_source, e.created_at.isoformat(),
-            ])
+            ]])
         zf.writestr("entities.csv", entity_buf.getvalue())
 
         # Edges CSV
@@ -86,10 +96,10 @@ async def export_csv(
         writer = csv.writer(edge_buf)
         writer.writerow(["id", "source_id", "target_id", "label", "weight", "source_transform", "created_at"])
         for e in edges:
-            writer.writerow([
+            writer.writerow([_csv_safe(cell) for cell in [
                 str(e.id), str(e.source_id), str(e.target_id),
                 e.label, e.weight, e.source_transform, e.created_at.isoformat(),
-            ])
+            ]])
         zf.writestr("edges.csv", edge_buf.getvalue())
 
     filename = f"{project.name if project else 'export'}.csv.zip"

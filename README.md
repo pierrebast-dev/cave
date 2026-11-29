@@ -12,8 +12,8 @@ with four views: Graph, Map, Timeline and family Tree.
 
 > **Forked from [khashashin/ogi](https://github.com/khashashin/ogi)** (OpenGraph Intel),
 > commit `cd95b4a`. Licensed under the **GNU AGPL v3**, like the original. See
-> [LICENSE](LICENSE) and [LEGAL.md](LEGAL.md). The original README is kept in
-> [docs/UPSTREAM-README.md](docs/UPSTREAM-README.md).
+> [LICENSE](LICENSE), [NOTICE](NOTICE) and [LEGAL.md](LEGAL.md). Cave is not
+> affiliated with or endorsed by the upstream authors.
 
 ---
 
@@ -28,6 +28,8 @@ with four views: Graph, Map, Timeline and family Tree.
 - [Development and tests](#development-and-tests)
 - [Privacy and security](#privacy-and-security)
 - [What changed from upstream](#what-changed-from-upstream)
+- [Contributing](#contributing)
+- [License](#license)
 
 ---
 
@@ -353,6 +355,7 @@ repository root. All are optional. See [.env.example](.env.example) for the full
 | Variable | Default | Meaning |
 |---|---|---|
 | `OGI_API_TOKEN` | empty | When set, every API call needs `Authorization: Bearer <token>` |
+| `OGI_ALLOWED_HOSTS` | `localhost,127.0.0.1,[::1],backend` | Host headers the API accepts. Blocks DNS rebinding. Add your hostname behind a reverse proxy |
 | `OGI_PORT` / `OGI_FRONTEND_PORT` | `8000` / `3000` | Host ports (bound to 127.0.0.1) |
 | `OGI_USE_SQLITE` | `true` | `false` = use PostgreSQL (`OGI_DATABASE_URL`) |
 | `OGI_LLM_PROVIDER` / `OGI_LLM_MODEL` | empty | Default AI Investigator provider (`openai`, `anthropic`, `gemini`, `ollama`) and model. Can also be set in the agent panel settings |
@@ -404,7 +407,11 @@ Database schema: SQLite creates it at startup. Alembic migrations
   it queries, for example crt.sh, ip-api.com or Nominatim), when the AI Investigator
   calls your LLM provider, and when the map loads tiles from CARTO / OpenStreetMap.
 - There is no login. Keep the ports on `127.0.0.1`, or set `OGI_API_TOKEN` before you
-  expose the API.
+  expose the API. See [SECURITY.md](SECURITY.md) for the full security model and how
+  to report a vulnerability.
+- **Use it lawfully.** You are responsible for the data you collect and for respecting
+  the terms of the services that transforms query, and data-protection law (GDPR).
+  Read [LEGAL.md](LEGAL.md).
 
 ## What changed from upstream
 
@@ -418,6 +425,16 @@ Database schema: SQLite creates it at startup. Alembic migrations
 | | New UI: shadcn/ui, dark monochrome theme, 3-column layout |
 
 All 26 upstream transforms, the graph analysis, the map and import/export are kept.
+
+## Contributing
+
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
+
+## Credits
+
+Cave is built on [OGI — OpenGraph Intel](https://github.com/khashashin/ogi) by
+khashashin and contributors. The transforms, graph engine, analysis, map and
+import/export come from that project. Thank you.
 
 ## License
 

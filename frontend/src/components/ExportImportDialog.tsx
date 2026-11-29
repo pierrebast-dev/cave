@@ -131,7 +131,7 @@ export function ExportImportDialog({ open, onClose }: ExportImportDialogProps) {
               <button onClick={() => void handleExport("json")} className={btnClass}>
                 <Download size={14} className="text-action" />
                 <div className="text-left">
-                  <p className="font-medium">OpenGraph Intel JSON</p>
+                  <p className="font-medium">Cave JSON</p>
                   <p className="text-[10px] text-text-muted">Full project data, re-importable</p>
                 </div>
               </button>

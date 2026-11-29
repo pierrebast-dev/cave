@@ -151,13 +151,14 @@ async def test_content_to_iocs_uses_iocsearcher_when_available(engine: Transform
         sys.modules.pop("iocsearcher", None)
 
 
-def test_url_to_content_blocks_localhost_by_default(engine: TransformEngine):
+async def test_url_to_content_refuses_local_targets(engine: TransformEngine):
     transform = engine.get_transform("url_to_content")
     assert transform is not None
-    assert transform._is_blocked_host("localhost") is True
-    assert transform._is_blocked_host("127.0.0.1") is True
-    assert transform._is_blocked_host("10.1.2.3") is True
-    assert transform._is_blocked_host("example.org") is False
+    assert "allow_local_network" not in {s.name for s in transform.settings}
+    entity = Entity(type=EntityType.URL, value="http://127.0.0.1:8000/api/v1/projects")
+    result = await transform.run(entity, TransformConfig())
+    assert result.entities == []
+    assert any("Blocked" in msg for msg in result.messages)
 
 
 def test_get_transform(engine: TransformEngine):

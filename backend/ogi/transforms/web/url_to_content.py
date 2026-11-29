@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import html
-import ipaddress
 import re
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from ogi.models import Edge, Entity, EntityType, TransformResult
 from ogi.transforms.base import BaseTransform, TransformConfig, TransformSetting
+from ogi.transforms.net_guard import is_blocked_host
 
 ALLOWED_TEXT_CONTENT_TYPES = (
     "text/",
@@ -17,6 +17,9 @@ ALLOWED_TEXT_CONTENT_TYPES = (
     "application/x-javascript",
 )
 
+
+# Redirect hops the browser fetch guard follows before giving up.
+MAX_REDIRECTS = 5
 
 class URLToContent(BaseTransform):
     name = "url_to_content"
@@ -29,9 +32,9 @@ class URLToContent(BaseTransform):
         "Opens the URL in a headless Chromium browser driven by Playwright, waits for "
         "the network to go idle with a 20 second ceiling and captures the rendered HTML, "
         "so text produced by JavaScript is included. Only http and https URLs are "
-        "accepted, and unless Allow Local Network is enabled the transform refuses hosts "
-        "that are localhost, end in .local, or are literal private, loopback, link-local, "
-        "reserved or multicast addresses. Responses with a status of 400 or above, or a "
+        "accepted. Every request the browser makes, redirects included, is refused when "
+        "its host is localhost, ends in .local, or resolves to a private, loopback, "
+        "link-local, reserved or multicast address. Responses with a status of 400 or above, or a "
         "content type outside text/*, JSON, XML, XHTML and JavaScript, are rejected. "
         "Script and style blocks are stripped, remaining tags removed, HTML entities "
         "unescaped and whitespace collapsed, then the text is truncated to Max Content "
@@ -71,13 +74,6 @@ class URLToContent(BaseTransform):
             min_value=1000,
             max_value=200000,
         ),
-        TransformSetting(
-            name="allow_local_network",
-            display_name="Allow Local Network",
-            description="Allow localhost and private IP targets",
-            default="false",
-            field_type="boolean",
-        ),
     ]
 
     async def run(self, entity: Entity, config: TransformConfig) -> TransformResult:
@@ -93,11 +89,7 @@ class URLToContent(BaseTransform):
         if parsed.scheme not in ("http", "https"):
             return TransformResult(messages=["Only http:// and https:// URLs are supported"])
 
-        allow_local = self._parse_bool(
-            config.settings.get("allow_local_network", "false"),
-            default=False,
-        )
-        if not allow_local and self._is_blocked_host(parsed.hostname or ""):
+        if await is_blocked_host(parsed.hostname):
             return TransformResult(messages=[f"Blocked potentially unsafe target host: {parsed.hostname}"])
 
         max_chars = self.parse_int_setting(
@@ -150,31 +142,6 @@ class URLToContent(BaseTransform):
         return TransformResult(entities=entities, edges=edges, messages=messages)
 
     @staticmethod
-    def _parse_bool(raw: str, default: bool) -> bool:
-        if raw is None:
-            return default
-        return str(raw).strip().lower() in {"1", "true", "yes", "on"}
-
-    @staticmethod
-    def _is_blocked_host(hostname: str) -> bool:
-        host = hostname.strip().lower()
-        if not host:
-            return True
-        if host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
-            return True
-        try:
-            ip = ipaddress.ip_address(host)
-            return (
-                ip.is_private
-                or ip.is_loopback
-                or ip.is_link_local
-                or ip.is_reserved
-                or ip.is_multicast
-            )
-        except ValueError:
-            return False
-
-    @staticmethod
     def _is_allowed_content_type(content_type: str) -> bool:
         lower = (content_type or "").lower()
         return any(lower.startswith(prefix) for prefix in ALLOWED_TEXT_CONTENT_TYPES)
@@ -188,7 +155,40 @@ class URLToContent(BaseTransform):
         async with async_playwright() as p:
             browser = await p.chromium.launch(headless=True)
             try:
-                page = await browser.new_page()
+                # Service workers could serve requests that page.route never sees.
+                context = await browser.new_context(service_workers="block")
+                page = await context.new_page()
+
+                async def _guard(route) -> None:  # type: ignore[no-untyped-def]
+                    # SSRF guard. Chromium does not call route handlers for redirects
+                    # it follows, so the handler follows them itself: every hop is
+                    # fetched with redirects off and checked before the next one, and
+                    # only the final response is handed to the browser.
+                    target = route.request.url
+                    for _hop in range(MAX_REDIRECTS + 1):
+                        if await is_blocked_host(urlparse(target).hostname):
+                            await route.abort("blockedbyclient")
+                            return
+                        try:
+                            fetched = await route.fetch(url=target, max_redirects=0, timeout=15_000)
+                        except Exception:
+                            await route.abort("failed")
+                            return
+                        location = fetched.headers.get("location")
+                        if not (300 <= fetched.status < 400 and location):
+                            await route.fulfill(response=fetched)
+                            return
+                        target = urljoin(target, location)
+                        if urlparse(target).scheme not in ("http", "https"):
+                            await route.abort("blockedbyclient")
+                            return
+                    await route.abort("failed")
+
+                async def _block_websocket(ws) -> None:  # type: ignore[no-untyped-def]
+                    await ws.close(code=1008, reason="WebSockets are disabled")
+
+                await page.route("**/*", _guard)
+                await page.route_web_socket("**/*", _block_websocket)
                 response = await page.goto(url, wait_until="networkidle", timeout=20_000)
                 if response is None:
                     raise ValueError("No response received in browser")

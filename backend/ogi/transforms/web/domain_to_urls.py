@@ -2,6 +2,7 @@ import httpx
 
 from ogi.models import Entity, EntityType, Edge, TransformResult
 from ogi.transforms.base import BaseTransform, TransformConfig
+from ogi.transforms.net_guard import guarded_client
 
 
 class DomainToURLs(BaseTransform):
@@ -55,7 +56,7 @@ class DomainToURLs(BaseTransform):
         robots_url = f"https://{domain}/robots.txt"
 
         try:
-            async with httpx.AsyncClient(
+            async with guarded_client(
                 timeout=10.0,
                 follow_redirects=True,
             ) as client:

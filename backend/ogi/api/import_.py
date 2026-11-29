@@ -19,8 +19,17 @@ from ogi.store.edge_store import EdgeStore
 from ogi.models.project import Project
 from ogi.models.investigation import AGENT_DOC_FORMAT, BulkErrorDetail, BulkRequest
 from ogi.services.bulk import BulkService, BulkValidationError
+from ogi.config import settings
 
 router = APIRouter(prefix="/projects/{project_id}/import", tags=["import"])
+
+
+async def _read_upload(file: UploadFile) -> bytes:
+    """Read an uploaded file, refusing anything above ``settings.import_max_bytes``."""
+    content = await file.read(settings.import_max_bytes + 1)
+    if len(content) > settings.import_max_bytes:
+        raise HTTPException(status_code=413, detail="Import file is too large")
+    return content
 
 
 class ImportSummary(BaseModel):
@@ -153,7 +162,13 @@ def _extract_mtgx_graphml(content: bytes) -> bytes:
                 (name for name in candidates if name.lower().endswith("graphs/graph1.graphml")),
                 candidates[0],
             )
-            return archive.read(preferred)
+            if archive.getinfo(preferred).file_size > settings.import_max_bytes:
+                raise HTTPException(status_code=413, detail="GraphML inside the MTGX archive is too large")
+            with archive.open(preferred) as handle:
+                data = handle.read(settings.import_max_bytes + 1)
+            if len(data) > settings.import_max_bytes:
+                raise HTTPException(status_code=413, detail="GraphML inside the MTGX archive is too large")
+            return data
     except zipfile.BadZipFile as exc:
         raise HTTPException(status_code=400, detail="Invalid MTGX archive") from exc
 
@@ -279,7 +294,7 @@ async def import_json(
     es: EntityStore = Depends(get_entity_store),
     edge_s: EdgeStore = Depends(get_edge_store),
 ) -> ImportSummary:
-    content = await file.read()
+    content = await _read_upload(file)
     try:
         data = json.loads(content)
     except json.JSONDecodeError:
@@ -325,7 +340,7 @@ async def import_csv(
     es: EntityStore = Depends(get_entity_store),
 ) -> ImportSummary:
     """Import entities from a CSV file. Expected columns: type, value, properties (JSON), weight, notes, tags, source, origin_source"""
-    content = (await file.read()).decode("utf-8")
+    content = (await _read_upload(file)).decode("utf-8")
     reader = csv.DictReader(io.StringIO(content))
 
     summary = ImportSummary()
@@ -378,7 +393,7 @@ async def import_graphml(
     es: EntityStore = Depends(get_entity_store),
     edge_s: EdgeStore = Depends(get_edge_store),
 ) -> ImportSummary:
-    content = await file.read()
+    content = await _read_upload(file)
     entities_payload, edges_payload = _parse_graphml(content)
     return await _import_entities_and_edges(
         project_id,
@@ -399,7 +414,7 @@ async def import_maltego(
     es: EntityStore = Depends(get_entity_store),
     edge_s: EdgeStore = Depends(get_edge_store),
 ) -> ImportSummary:
-    content = await file.read()
+    content = await _read_upload(file)
     graphml = _extract_mtgx_graphml(content)
     entities_payload, edges_payload = _parse_graphml(graphml)
     for entity_payload in entities_payload:
