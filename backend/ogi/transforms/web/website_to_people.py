@@ -6,6 +6,7 @@ import httpx
 
 from ogi.models import Entity, EntityType, Edge, TransformResult
 from ogi.transforms.base import BaseTransform, TransformConfig, TransformSetting
+from ogi.transforms.net_guard import guarded_client
 
 
 class WebsiteToPeople(BaseTransform):
@@ -108,7 +109,7 @@ class WebsiteToPeople(BaseTransform):
             return TransformResult(messages=[f"No people/team pages discovered from {base_url}."])
 
         page_texts: list[str] = []
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+        async with guarded_client(timeout=15.0, follow_redirects=True) as client:
             for page_url in team_pages:
                 try:
                     resp = await client.get(page_url)
@@ -228,7 +229,7 @@ class WebsiteToPeople(BaseTransform):
             "/company",
         ]
 
-        async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+        async with guarded_client(timeout=12.0, follow_redirects=True) as client:
             for path in static_paths:
                 url = urljoin(base_url + "/", path.lstrip("/"))
                 try:

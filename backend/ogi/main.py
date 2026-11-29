@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 
 from ogi.config import settings
@@ -163,12 +164,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(
-    title="OGI — OpenGraph Intel",
-    description="Open source link analysis and OSINT framework",
+    title="Cave",
+    description=(
+        "A visual brain for an OSINT AI agent. Fork of OGI (OpenGraph Intel), AGPL-3.0. "
+        "Source code: https://github.com/pierrebast-dev/cave"
+    ),
     version=get_runtime_ogi_version(),
     lifespan=lifespan,
 )
 
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts or ["localhost"])
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,

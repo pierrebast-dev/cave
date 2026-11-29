@@ -17,7 +17,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=(".env", "../.env"), env_prefix="OGI_", extra="ignore")
 
-    app_name: str = "OGI"
+    app_name: str = "Cave"
 
     # Optional PostgreSQL (asyncpg). Only used when use_sqlite is false.
     database_url: str = os.environ.get("OGI_DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/ogi")
@@ -27,7 +27,11 @@ class Settings(BaseSettings):
     use_sqlite: bool = os.environ.get("OGI_USE_SQLITE", True)
 
     cors_origins: Annotated[list[str], NoDecode] = ["http://localhost:5173", "http://localhost:3000"]
-    host: str = os.environ.get("OGI_HOST", "0.0.0.0")
+    # Host headers the API answers to. Blocks DNS-rebinding attacks, where a web page
+    # re-points its own domain to 127.0.0.1 to reach this API from the browser.
+    # Add your hostname when you expose Cave behind a reverse proxy; "*" disables the check.
+    allowed_hosts: Annotated[list[str], NoDecode] = ["localhost", "127.0.0.1", "[::1]", "backend"]
+    host: str = os.environ.get("OGI_HOST", "127.0.0.1")
     port: int = os.environ.get("OGI_PORT", 8000)
 
     # Optional shared secret. When non-empty every /api/v1 route requires
@@ -40,11 +44,14 @@ class Settings(BaseSettings):
     api_key_encryption_key: str | None = os.environ.get("OGI_API_KEY_ENCRYPTION_KEY", None)
     expose_error_details: bool = False
     media_dir: str = os.environ.get("OGI_MEDIA_DIR", "media")
+    # Largest accepted import file (JSON, CSV, GraphML, MTGX), and the largest
+    # GraphML file unpacked from an MTGX archive (zip-bomb guard).
+    import_max_bytes: int = 50 * 1024 * 1024
     media_upload_max_bytes: int = int(
         os.environ.get("OGI_MEDIA_UPLOAD_MAX_BYTES", str(5 * 1024 * 1024))
     )
 
-    @field_validator("cors_origins", mode="before")
+    @field_validator("cors_origins", "allowed_hosts", mode="before")
     @classmethod
     def _parse_list_or_csv(cls, v: object) -> object:
         if isinstance(v, str):

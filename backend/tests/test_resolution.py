@@ -36,7 +36,7 @@ def ent(type_: EntityType, value: str, **props) -> Entity:
 @pytest.mark.parametrize(
     "raw,expected",
     [
-        ("  Paul@Martin-Fils.FR ", "paul@martin-fils.fr"),
+        ("  Paul@Martin-Fils.EXAMPLE ", "paul@martin-fils.example"),
         ("mailto:a.b@x.org", "a.b@x.org"),
         ("not an email", None),
         ("a@b", None),
@@ -87,10 +87,10 @@ def _pairs(matches):
 
 
 def test_same_email_property_is_a_strong_link():
-    person = ent(EntityType.PERSON, "Paul Martin", email="PAUL@martin-fils.fr ")
-    email = ent(EntityType.EMAIL_ADDRESS, "paul@martin-fils.fr")
+    person = ent(EntityType.PERSON, "Paul Martin", email="PAUL@martin-fils.example ")
+    email = ent(EntityType.EMAIL_ADDRESS, "paul@martin-fils.example")
     (m,) = find_matches([person, email])
-    assert m.reasons[0].code == "same_email" and m.reasons[0].detail == "paul@martin-fils.fr"
+    assert m.reasons[0].code == "same_email" and m.reasons[0].detail == "paul@martin-fils.example"
     assert m.score == 0.9 and m.strong and m.kind == "link"
 
 
@@ -139,8 +139,8 @@ def test_shared_identifier_property_and_noise_cap():
 def test_value_used_as_property_and_email_domain():
     user = ent(EntityType.USERNAME, "pmartin69")
     person = ent(EntityType.PERSON, "Paul Martin", handle="PMartin69")
-    domain = ent(EntityType.DOMAIN, "martin-fils.fr")
-    email = ent(EntityType.EMAIL_ADDRESS, "paul@martin-fils.fr")
+    domain = ent(EntityType.DOMAIN, "martin-fils.example")
+    email = ent(EntityType.EMAIL_ADDRESS, "paul@martin-fils.example")
     pairs = _pairs(find_matches([user, person, domain, email]))
     assert pairs[pair_key(user.id, person.id)].reasons[0].code == "value_in_property"
     de = pairs[pair_key(domain.id, email.id)]
@@ -195,8 +195,8 @@ async def _entity(client: AsyncClient, iid: str, type_: str, value: str, **props
 @pytest.mark.parametrize("kind", ["investigations", "projects"])
 async def test_matches_endpoint_and_dismissals(client: AsyncClient, kind: str):
     iid = await _inv(client)
-    p = await _entity(client, iid, "Person", "Paul Martin", email="paul@martin-fils.fr")
-    e = await _entity(client, iid, "EmailAddress", "Paul@Martin-Fils.fr")
+    p = await _entity(client, iid, "Person", "Paul Martin", email="paul@martin-fils.example")
+    e = await _entity(client, iid, "EmailAddress", "Paul@Martin-Fils.example")
     await _entity(client, iid, "Person", "Jeanne Roux")
     base = f"{API}/{kind}/{iid}/resolution"
 
@@ -204,9 +204,9 @@ async def test_matches_endpoint_and_dismissals(client: AsyncClient, kind: str):
     assert body["total"] == 1 and body["entity_count"] == 3 and body["strong_threshold"] == STRONG_THRESHOLD
     m = body["matches"][0]
     assert set(m["entity_ids"]) == {p, e} and m["strong"] is True and m["kind"] == "link"
-    assert m["reasons"][0] == {"code": "same_email", "label": "Same email", "detail": "paul@martin-fils.fr",
+    assert m["reasons"][0] == {"code": "same_email", "label": "Same email", "detail": "paul@martin-fils.example",
                                "weight": 0.9}
-    assert {x["value"] for x in m["entities"]} == {"Paul Martin", "Paul@Martin-Fils.fr"}
+    assert {x["value"] for x in m["entities"]} == {"Paul Martin", "Paul@Martin-Fils.example"}
 
     assert (await client.get(f"{base}/matches", params={"kind": "duplicate"})).json()["total"] == 0
 

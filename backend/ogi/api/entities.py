@@ -1,3 +1,4 @@
+import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, File, UploadFile
@@ -9,8 +10,10 @@ from ogi.api.dependencies import get_entity_store, get_graph_engine, require_pro
 from ogi.store.entity_store import EntityStore
 from ogi.models.entity import EntityType
 from ogi.config import settings
-from ogi.media_storage import load_local_media, store_person_visual_image
+from ogi.media_storage import load_local_media, sniff_image_type, store_person_visual_image
 from ogi.models.project import Project
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/projects/{project_id}/entities", tags=["entities"])
 
@@ -70,11 +73,15 @@ async def upload_person_image(
     if not content_type.startswith("image/"):
         raise HTTPException(status_code=400, detail="Only image uploads are supported")
 
-    content = await file.read()
+    content = await file.read(settings.media_upload_max_bytes + 1)
     if not content:
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
     if len(content) > settings.media_upload_max_bytes:
         raise HTTPException(status_code=400, detail="Uploaded image is too large")
+    if sniff_image_type(content) is None:
+        raise HTTPException(
+            status_code=400, detail="Unsupported image format (use JPEG, PNG, GIF, WebP or BMP)"
+        )
 
     stored = store_person_visual_image(
         project_id=project_id,
@@ -135,9 +142,17 @@ async def get_person_image(
         except FileNotFoundError:
             raise HTTPException(status_code=404, detail="Image not found")
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"Image fetch failed: {exc}") from exc
+            logger.warning("Person image read failed for entity %s: %s", entity_id, exc)
+            raise HTTPException(status_code=502, detail="Image fetch failed") from exc
 
-        return Response(content=payload.content, media_type=payload.content_type)
+        return Response(
+            content=payload.content,
+            media_type=payload.content_type,
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+            },
+        )
 
     legacy_url = properties.get("visual_image_url")
     if isinstance(legacy_url, str) and legacy_url.strip():

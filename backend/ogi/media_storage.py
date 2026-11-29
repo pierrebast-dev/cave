@@ -9,6 +9,27 @@ from uuid import UUID, uuid4
 from ogi.config import settings
 
 
+# Raster formats accepted for person images. SVG is refused on purpose: it can
+# carry scripts that would run in the API's origin when the file is opened.
+_IMAGE_SIGNATURES: tuple[tuple[bytes, str], ...] = (
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"GIF87a", "image/gif"),
+    (b"GIF89a", "image/gif"),
+    (b"BM", "image/bmp"),
+)
+
+
+def sniff_image_type(content: bytes) -> str | None:
+    """Image MIME type detected from the file's first bytes, or None if unsupported."""
+    for signature, mime in _IMAGE_SIGNATURES:
+        if content.startswith(signature):
+            return mime
+    if content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
 @dataclass
 class StoredMediaRef:
     backend: str
@@ -24,21 +45,13 @@ class MediaPayload:
 
 def _safe_extension(filename: str | None, content_type: str | None) -> str:
     name_ext = Path(filename or "").suffix.lower()
-    if name_ext in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".svg"}:
+    if name_ext in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}:
         return name_ext
 
     guessed = mimetypes.guess_extension(content_type or "")
     if guessed:
         return ".jpg" if guessed == ".jpe" else guessed
     return ".bin"
-
-
-def _normalize_content_type(content_type: str | None, filename: str | None) -> str:
-    provided = (content_type or "").strip().lower()
-    if provided and provided != "application/octet-stream":
-        return provided
-    guessed, _ = mimetypes.guess_type(filename or "")
-    return guessed or "application/octet-stream"
 
 
 def _store_local_media(
@@ -49,8 +62,10 @@ def _store_local_media(
     content_type: str,
     content: bytes,
 ) -> StoredMediaRef:
-    normalized_content_type = _normalize_content_type(content_type, filename)
-    ext = _safe_extension(filename, normalized_content_type)
+    normalized_content_type = sniff_image_type(content)
+    if normalized_content_type is None:
+        raise ValueError("Unsupported image format")
+    ext = _safe_extension(None, normalized_content_type)
     rel_path = (
         Path("projects")
         / str(project_id)
@@ -92,5 +107,7 @@ def load_local_media(path: str, *, content_type: str | None = None) -> MediaPayl
     if media_root not in abs_path.parents and abs_path != media_root:
         raise FileNotFoundError("Invalid media path")
     content = abs_path.read_bytes()
-    resolved_type = _normalize_content_type(content_type, abs_path.name)
+    # Trust the bytes, not the stored type: files saved before SVG was refused
+    # are served as opaque binary instead of an executable document.
+    resolved_type = sniff_image_type(content) or "application/octet-stream"
     return MediaPayload(content=content, content_type=resolved_type)

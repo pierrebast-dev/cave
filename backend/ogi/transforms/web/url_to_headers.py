@@ -2,6 +2,7 @@ import httpx
 
 from ogi.models import Entity, Edge, EntityType, TransformResult
 from ogi.transforms.base import BaseTransform, TransformConfig
+from ogi.transforms.net_guard import guarded_client
 
 INTERESTING_HEADERS = [
     "Server",
@@ -62,7 +63,7 @@ class URLToHeaders(BaseTransform):
         messages: list[str] = []
 
         try:
-            async with httpx.AsyncClient(
+            async with guarded_client(
                 timeout=10.0,
                 follow_redirects=True,
             ) as client:

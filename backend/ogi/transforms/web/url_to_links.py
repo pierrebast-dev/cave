@@ -7,6 +7,7 @@ import httpx
 
 from ogi.models import Edge, Entity, EntityType, TransformResult
 from ogi.transforms.base import BaseTransform, TransformConfig
+from ogi.transforms.net_guard import guarded_client
 
 HREF_PATTERN = re.compile(
     r"""<a\s[^>]*href\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))""",
@@ -66,7 +67,7 @@ class URLToLinks(BaseTransform):
             return TransformResult(messages=["Empty URL value"])
 
         try:
-            async with httpx.AsyncClient(
+            async with guarded_client(
                 timeout=10.0,
                 follow_redirects=True,
                 headers={"User-Agent": "Mozilla/5.0"},

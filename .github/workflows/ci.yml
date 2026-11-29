@@ -1,6 +1,8 @@
 name: ci
 
 on:
+  push:
+    branches: [master]
   pull_request:
 
 permissions:
@@ -8,7 +10,7 @@ permissions:
 
 jobs:
   backend:
-    name: Backend Lint, Type, Tests
+    name: Backend Lint and Tests
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -31,7 +33,6 @@ jobs:
       - name: Run backend lint
         run: uv run --extra dev ruff check ogi tests
 
-      - name: Run backend type checks
       - name: Run backend tests
         run: uv run --extra dev pytest -q
 

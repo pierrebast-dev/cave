@@ -5,6 +5,7 @@ import { api } from "../api/client";
 import type { Project } from "../types/project";
 import { useProjectStore } from "../stores/projectStore";
 import { ApiKeySettings } from "./ApiKeySettings";
+import { GithubMark } from "./GithubMark";
 
 export function MyProjectsPage() {
   const navigate = useNavigate();
@@ -80,8 +81,18 @@ export function MyProjectsPage() {
   return (
     <div className="min-h-screen bg-bg">
       <header className="flex items-center h-12 px-4 bg-surface border-b border-border">
-        <span className="text-sm font-semibold text-text mr-6">OGI Agent</span>
+        <span className="text-sm font-semibold text-text mr-6">Cave</span>
         <div className="flex-1" />
+        <a
+          href="https://github.com/pierrebast-dev/cave"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="flex items-center gap-1.5 px-2 py-1 text-xs text-text-muted hover:text-text rounded"
+          title="Source code (AGPL-3.0)"
+        >
+          <GithubMark size={14} />
+          Source
+        </a>
         <button
           onClick={() => setShowApiKeys(true)}
           className="flex items-center gap-1.5 px-2 py-1 text-xs text-text-muted hover:text-text rounded"
